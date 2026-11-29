@@ -31,7 +31,7 @@ echo "[Test 1] Testing standard disk and partition write-blocking..."
   export rm_win_swap_hib="no"
   export fsck_src_part_auto="no"
   export fsck_src_part_intr="no"
-  export rm_ntfs_vol_dirty_flag="no"
+  export rm_src_ntfs_vol_dirty_flag="no"
 
   # Mock lsblk
   cat <<'EOF' > "$MOCK_BIN/lsblk"
@@ -159,7 +159,7 @@ echo "[Test 2] Testing MDRAID native read-only integration..."
   export rm_win_swap_hib="no"
   export fsck_src_part_auto="no"
   export fsck_src_part_intr="no"
-  export rm_ntfs_vol_dirty_flag="no"
+  export rm_src_ntfs_vol_dirty_flag="no"
 
   # Mock /proc/mdstat with active rw array md127 on sda1 and sdb1
   MOCK_PROC="$TEST_DIR/proc"
@@ -297,7 +297,7 @@ echo "[Test 3] Testing LVM native read-only integration..."
   export rm_win_swap_hib="no"
   export fsck_src_part_auto="no"
   export fsck_src_part_intr="no"
-  export rm_ntfs_vol_dirty_flag="no"
+  export rm_src_ntfs_vol_dirty_flag="no"
 
   # Mock lsblk
   cat <<'EOF' > "$MOCK_BIN/lsblk"
@@ -396,7 +396,7 @@ echo "[Test 4] Testing re-entrancy depth handling..."
   export rm_win_swap_hib="no"
   export fsck_src_part_auto="no"
   export fsck_src_part_intr="no"
-  export rm_ntfs_vol_dirty_flag="no"
+  export rm_src_ntfs_vol_dirty_flag="no"
 
   cat <<EOF > "$MOCK_BIN/blockdev"
 #!/bin/bash
@@ -456,15 +456,28 @@ echo "[Test 5] Testing conflicting options handling..."
   TEST_DIR=$(mktemp -d /tmp/test-sro-conflict.XXXXXX)
   trap 'rm -rf "$TEST_DIR"' EXIT
 
+  MOCK_BIN="$TEST_DIR/bin"
+  mkdir -p "$MOCK_BIN"
+  export PATH="$MOCK_BIN:$PATH"
+
+  cat <<EOF > "$MOCK_BIN/blockdev"
+#!/bin/bash
+case "\$1" in
+  --getro) echo "0" ;;
+  *) exit 0 ;;
+esac
+EOF
+  chmod +x "$MOCK_BIN/blockdev"
+
   export OCS_SRC_RO_STATE_FILE="$TEST_DIR/state_file"
   export OCS_SRC_RO_DEPTH=0
 
-  # Case A: explicit source_dev_armour="enable" + rm_win_swap_hib="yes" -> error
+  # Case A1: explicit source_dev_armour="enable" + rm_win_swap_hib="yes" -> error
   export source_dev_armour="enable"
   export rm_win_swap_hib="yes"
   export fsck_src_part_auto="no"
   export fsck_src_part_intr="no"
-  export rm_ntfs_vol_dirty_flag="no"
+  export rm_src_ntfs_vol_dirty_flag="no"
 
   set +e
   enable_source_dev_armour "/dev/sda"
@@ -474,6 +487,33 @@ echo "[Test 5] Testing conflicting options handling..."
     echo "FAIL: Expected error return code when combining source_dev_armour=enable and rm_win_swap_hib=yes"
     exit 1
   fi
+
+  # Case A2: explicit source_dev_armour="enable" + rm_src_ntfs_vol_dirty_flag="yes" -> error
+  export rm_win_swap_hib="no"
+  export rm_src_ntfs_vol_dirty_flag="yes"
+  export OCS_SRC_RO_DEPTH=0
+
+  set +e
+  enable_source_dev_armour "/dev/sda"
+  rc=$?
+  set -e
+  if [ "$rc" -eq 0 ]; then
+    echo "FAIL: Expected error return code when combining source_dev_armour=enable and rm_src_ntfs_vol_dirty_flag=yes"
+    exit 1
+  fi
+
+  # Case A3: explicit source_dev_armour="enable" + rm_dest_ntfs_vol_dirty_flag="yes" -> should SUCCEED
+  # Destination NTFS dirty flag removal must not conflict with source device armour!
+  export rm_src_ntfs_vol_dirty_flag="no"
+  export rm_dest_ntfs_vol_dirty_flag="yes"
+  export OCS_SRC_RO_DEPTH=0
+
+  enable_source_dev_armour "/dev/sda"
+  if [ ! -f "$OCS_SRC_RO_STATE_FILE" ]; then
+    echo "FAIL: rm_dest_ntfs_vol_dirty_flag=yes should NOT conflict with source device armour"
+    exit 1
+  fi
+  disable_source_dev_armour
 
   # Case B: auto mode (source_dev_armour="auto") + rm_win_swap_hib="yes" -> skip without error
   export source_dev_armour="auto"
@@ -520,7 +560,7 @@ echo "[Test 6] Testing source_dev_armour variable (enable vs disable vs auto)...
   export rm_win_swap_hib="no"
   export fsck_src_part_auto="no"
   export fsck_src_part_intr="no"
-  export rm_ntfs_vol_dirty_flag="no"
+  export rm_src_ntfs_vol_dirty_flag="no"
 
   cat <<EOF > "$MOCK_BIN/blockdev"
 #!/bin/bash
@@ -581,7 +621,7 @@ echo "[Test 7] Testing multipath expansion and sysfs compound device traversal..
   export rm_win_swap_hib="no"
   export fsck_src_part_auto="no"
   export fsck_src_part_intr="no"
-  export rm_ntfs_vol_dirty_flag="no"
+  export rm_src_ntfs_vol_dirty_flag="no"
 
   # Mock expand_multipath_dev: when given mpatha, expands to sda and sdb
   expand_multipath_dev() {
@@ -644,7 +684,7 @@ echo "[Test 8] Testing eMMC hardware boot partition force_ro protection..."
   export rm_win_swap_hib="no"
   export fsck_src_part_auto="no"
   export fsck_src_part_intr="no"
-  export rm_ntfs_vol_dirty_flag="no"
+  export rm_src_ntfs_vol_dirty_flag="no"
 
   # Create mock sysfs force_ro file
   export SYSFS_PATH="$TEST_DIR/sys"

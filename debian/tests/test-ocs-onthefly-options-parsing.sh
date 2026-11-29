@@ -146,5 +146,53 @@ if [ "$source_dev_armour" != "disable" ]; then
   exit 1
 fi
 
+# Test 7: Option -rvds (source), -rvdd (destination), and -irvdd/-irvd (skip destination)
+echo "Testing -rvds, -rvdd, -irvdd options..."
+rm_src_ntfs_vol_dirty_flag="no"
+parse_ocs_onthefly_cmd_options -rvds
+if [ "$rm_src_ntfs_vol_dirty_flag" != "yes" ]; then
+  echo "FAIL: Expected rm_src_ntfs_vol_dirty_flag='yes' with -rvds, but got '$rm_src_ntfs_vol_dirty_flag'"
+  exit 1
+fi
+
+rm_src_ntfs_vol_dirty_flag="no"
+parse_ocs_onthefly_cmd_options -rvd
+if [ "$rm_src_ntfs_vol_dirty_flag" != "yes" ]; then
+  echo "FAIL: Expected rm_src_ntfs_vol_dirty_flag='yes' with legacy -rvd, but got '$rm_src_ntfs_vol_dirty_flag'"
+  exit 1
+fi
+
+rm_dest_ntfs_vol_dirty_flag="no"
+parse_ocs_onthefly_cmd_options -rvdd
+if [ "$rm_dest_ntfs_vol_dirty_flag" != "yes" ]; then
+  echo "FAIL: Expected rm_dest_ntfs_vol_dirty_flag='yes' with -rvdd, but got '$rm_dest_ntfs_vol_dirty_flag'"
+  exit 1
+fi
+
+rm_dest_ntfs_vol_dirty_flag="yes"
+parse_ocs_onthefly_cmd_options -irvdd
+if [ "$rm_dest_ntfs_vol_dirty_flag" != "no" ]; then
+  echo "FAIL: Expected rm_dest_ntfs_vol_dirty_flag='no' with -irvdd, but got '$rm_dest_ntfs_vol_dirty_flag'"
+  exit 1
+fi
+
+rm_dest_ntfs_vol_dirty_flag="yes"
+parse_ocs_onthefly_cmd_options -irvd
+if [ "$rm_dest_ntfs_vol_dirty_flag" != "no" ]; then
+  echo "FAIL: Expected rm_dest_ntfs_vol_dirty_flag='no' with legacy -irvd, but got '$rm_dest_ntfs_vol_dirty_flag'"
+  exit 1
+fi
+
+# Test that -rvds / -rvd is stripped while destination flags are preserved in remove_src_dest_etc_opt
+clean_opts=$(remove_src_dest_etc_opt -rvds -rvd -rvdd -irvdd -v)
+if [[ "$clean_opts" == *"-rvds"* || "$clean_opts" == *"-rvd "* ]]; then
+  echo "FAIL: Expected remove_src_dest_etc_opt to strip -rvds and -rvd, but got '$clean_opts'"
+  exit 1
+fi
+if [[ "$clean_opts" != *"-rvdd"* || "$clean_opts" != *"-irvdd"* ]]; then
+  echo "FAIL: Expected remove_src_dest_etc_opt to preserve -rvdd and -irvdd, but got '$clean_opts'"
+  exit 1
+fi
+
 echo "PASS: All ocs-onthefly options parsing assertions passed successfully!"
 exit 0

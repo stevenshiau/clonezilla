@@ -1955,6 +1955,14 @@ image_save() {
     echo $msg_delimiter_star_line | tee --append ${OCS_LOGFILE}
   fi
 
+  local rm_src_ntfs_flag="${rm_src_ntfs_vol_dirty_flag:-${rm_ntfs_vol_dirty_flag_src:-no}}"
+  if [ "$rm_src_ntfs_flag" = "yes" ]; then
+    case "$part_fs" in
+      ntfs) clear_ntfs_volume_dirty_flag $source_dev ;;
+    esac
+    echo $msg_delimiter_star_line | tee --append ${OCS_LOGFILE}
+  fi
+
   if [ -z "$part_fs" ]; then
     echo "Skip fscking unknown or unsupported file system on $source_dev." | tee --append ${OCS_LOGFILE}
   else
@@ -12055,7 +12063,8 @@ task_restoreparts() {
   fi
 
   # Clear the NTFS volume dirty flag if the volume can be fixed and mounted.
-  if [ "$rm_ntfs_vol_dirty_flag" = "yes" ]; then
+  local rm_dest_flag="${rm_dest_ntfs_vol_dirty_flag:-${rm_tgt_ntfs_vol_dirty_flag:-${rm_ntfs_vol_dirty_flag_dest:-${rm_ntfs_vol_dirty_flag:-yes}}}}"
+  if [ "$rm_dest_flag" = "yes" ]; then
     clear_ntfs_volume_dirty_flag $active_target_parts
     echo $msg_delimiter_star_line | tee --append ${OCS_LOGFILE}
   fi
@@ -12791,7 +12800,8 @@ USAGE_common_restore(){
     echo " -k, --no-fdisk, --no-create-partition   Do NOT create partition in target harddisk. If this option is set, you must make sure there is an existing partition table in the current restored harddisk. Default is to create the partition table."
     echo " -icrc, --icrc            Skip Partclone CRC checking."
     echo " -irhr, --irhr            Skip removing the Linux udev hardware records on the restored GNU/Linux."
-    echo " -irvd, --irvd            Skip removing the NTFS volume dirty flag after the file system is restored."
+    echo " -rvdd, --rvdd            Remove the NTFS volume dirty flag after the file system is restored (default)."
+    echo " -irvdd, --irvdd, -irvd, --irvd  Skip removing the NTFS volume dirty flag after the file system is restored."
     echo " -ius, --ius              Skip updating syslinux-related files on the restored GNU/Linux."
     echo " -iui, --iui              Skip updating initramfs file(s) on the restored GNU/Linux."
     echo " -icds, --ignore-chk-dsk-size-pt  Skip checking destination disk size before creating the partition table on it. By default it will be checked and if the size is smaller than the source disk, quit."
@@ -12857,6 +12867,7 @@ USAGE_common_save(){
     echo " -j2, --clone-hidden-data  Use dd to clone the image of the data between MBR (1st sector, i.e. 512 bytes) and 1st partition, which might be useful for some recovery tool."
     echo " -ntfs-ok, --ntfs-ok      Assume the NTFS integrity is OK, do NOT check again (for ntfsclone only)"
     echo " -rm-win-swap-hib, --rm-win-swap-hib  Try to remove the MS windows swap file in the source partition."
+    echo " -rvds, --rvds            Remove the NTFS volume dirty flag in source NTFS file system before saving it."
     echo " -sro, --source-read-only, --source-dev-armour   Enable hybrid read-only write-blocking armour for source block device(s), MDRAID arrays, and LVM volumes when saving."
     echo " -nsro, --no-source-read-only, --skip-source-read-only, --disable-source-dev-armour  Disable write-blocking armour for source device(s)."
     echo " -q, --use-ntfsclone      If the partition to be saved is NTFS, use program ntfsclone instead of partimage (i.e. Priority: ntfsclone > partimage > dd)"
@@ -19126,7 +19137,8 @@ enable_source_dev_armour() {
   esac
 
   # Check for mutually exclusive write options on source
-  if [ "$rm_win_swap_hib" = "yes" ] || [ "$fsck_src_part_auto" = "yes" ] || [ "$fsck_src_part_intr" = "yes" ] || [ "$rm_ntfs_vol_dirty_flag" = "yes" ]; then
+  local rm_src_flag="${rm_src_ntfs_vol_dirty_flag:-${rm_ntfs_vol_dirty_flag_src:-no}}"
+  if [ "$rm_win_swap_hib" = "yes" ] || [ "$fsck_src_part_auto" = "yes" ] || [ "$fsck_src_part_intr" = "yes" ] || [ "$rm_src_flag" = "yes" ]; then
     if [ "$is_forced" = "yes" ]; then
       [ "$BOOTUP" = "color" ] && $SETCOLOR_FAILURE
       echo "Error: Source device armour (read-only mode) cannot be combined with source-modifying options (-rm-win-swap-hib, -fsck-src-part, -rvd)!" | tee --append ${OCS_LOGFILE}
@@ -19263,8 +19275,8 @@ enable_source_dev_armour() {
     blk_devs="$(echo $blk_devs | tr ' ' '\n' | sort -u)"
     for bdev in $blk_devs; do
       [ -z "$bdev" ] && continue
-      ro_status="$(blockdev --getro "$bdev" 2>/dev/null)"
-      if [ "$?" -eq 0 ] && [ "$ro_status" = "0" ]; then
+      ro_status="$(blockdev --getro "$bdev" 2>/dev/null || true)"
+      if [ "$ro_status" = "0" ]; then
         echo "DEV $bdev" >> "$OCS_SRC_RO_STATE_FILE"
         blockdev --setro "$bdev" 2>/dev/null || true
         echo "  Set block device $bdev to read-only mode." | tee --append ${OCS_LOGFILE}

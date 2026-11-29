@@ -27,8 +27,11 @@ onthefly_2nd_confirm="yes"
 chksum_for_files_in_dev="no"
 # Default not to play sound when job is done.
 ocs_play_sound="no"
-# Default not to remove the ntfs volume dirty flag before cloning
-rm_ntfs_vol_dirty_flag="no"
+# Default not to remove the ntfs volume dirty flag in source before cloning
+rm_src_ntfs_vol_dirty_flag="no"
+# Default to remove the ntfs volume dirty flag after it's restored on destination
+rm_dest_ntfs_vol_dirty_flag="yes"
+rm_ntfs_vol_dirty_flag="$rm_src_ntfs_vol_dirty_flag"
 # By default the prevous partclone and ONTHEFLY_NET_PIPE service will be killed
 keep_netpipe="no"
 # Default to run ocs-update-initrd to update the initramfs of restored OS
@@ -675,7 +678,9 @@ USAGE() {
     echo "--net-filter PROGRAM     Use the PROGRAM (gzip/lzop/bzip2/xz/lz4/zstd/zxc/kanzi/cat) before sending partition data to netcat/nuttcp (only in network clone mode). The default action is zstd. Use \"cat\" if you do not want to compress (Good for fast internode network)."
     echo "-nogui, --nogui          Do not show GUI (TUI) of Partclone or Partimage, use text only"
     echo "-rescue, --rescue        Turn on rescue mode, i.e. try to skip bad sectors."
-    echo "-rvd, --rvd              Remove the NTFS volume dirty flag in source NTFS file system before cloning it."
+    echo "-rvds, --rvds, -rvd, --rvd  Remove the NTFS volume dirty flag in source NTFS file system before cloning it."
+    echo "-rvdd, --rvdd            Remove the NTFS volume dirty flag in destination NTFS file system after cloning it (default)."
+    echo "-irvdd, --irvdd, -irvd, --irvd  Skip removing the NTFS volume dirty flag in destination NTFS file system after cloning it."
     echo "-irhr, --irhr            Skip removing the Linux udev hardware records on the restored GNU/Linux."
     echo "-ius, --ius              Skip updating syslinux-related files on the restored GNU/Linux."
     echo "-iui, --iui              Skip updating initramfs file(s) on the restored GNU/Linux."
@@ -913,7 +918,7 @@ set_ocs_onthefly_extra_param() {
     "-ius "        "$msg_ocs_onthefly_param_ius" off \
     "-iui "        "$msg_ocs_onthefly_param_iui" off \
     "-icds "       "$msg_ocs_onthefly_param_icds" off \
-    "-rvd "        "$msg_ocs_onthefly_param_rvd" off \
+    "-rvds "       "$msg_ocs_onthefly_param_rvd" off \
     "-iefi "       "$msg_ocs_onthefly_param_iefi" off \
     "-o "          "$msg_ocs_onthefly_param_o" off \
     "-batch "      "$msg_ocs_onthefly_param_b" off \
@@ -1246,7 +1251,9 @@ parse_ocs_onthefly_cmd_options() {
       -j2|--clone-hidden-data) shift; clone_hidden_data="yes";;
       -rescue|--rescue) shift; rescue_mode="on";;
       -irhr|--irhr) shift; do_rm_hardware_record="no";;
-      -rvd|--rvd) shift; rm_ntfs_vol_dirty_flag="yes";;
+      -rvds|--rvds|-rvd|--rvd) shift; rm_src_ntfs_vol_dirty_flag="yes"; rm_ntfs_vol_dirty_flag="yes";;
+      -rvdd|--rvdd) shift; rm_dest_ntfs_vol_dirty_flag="yes";;
+      -irvdd|--irvdd|-irvd|--irvd) shift; rm_dest_ntfs_vol_dirty_flag="no";;
       -ius|--ius) shift; do_update_syslinux="no";;
       -iui|--iui) shift;do_update_initrd="no";;
       -icds|--ignore-chk-dsk-size-pt) shift; chk_tgt_disk_size_bf_mk_pt="no";;
@@ -1316,7 +1323,7 @@ remove_src_dest_etc_opt() {
               fi
               ;;
       -p|-pa|--postaction)  shift; [ -z "$(echo $1 |grep ^-.)" ] && shift;;
-      -rvd|--rvd)  shift;;
+      -rvds|--rvds|-rvd|--rvd)  shift;;
       -rv|--reverse-connection) shift;;
       *)      left_opt="$left_opt $1"; shift;;
     esac
@@ -1380,7 +1387,8 @@ do_fsck_in_source_dev_if_assigned() {
 #
 do_rm_ntfs_vol_dirty_flag_in_source_dev_if_assigned() {
   local src_p part_fs
-  if [ "$rm_ntfs_vol_dirty_flag" = "no" ]; then
+  local rm_src_flag="${rm_src_ntfs_vol_dirty_flag:-$rm_ntfs_vol_dirty_flag}"
+  if [ "$rm_src_flag" = "no" ]; then
     # Not enabled. Skip this.
     return 0
   fi

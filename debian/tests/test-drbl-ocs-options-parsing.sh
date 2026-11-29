@@ -208,5 +208,37 @@ if [[ "$res" != *"--disable-source-dev-armour"* ]]; then
   exit 1
 fi
 
+# Test 9: Test -rvds (source), -rvdd (destination), and -irvdd/-irvd (skip destination)
+echo "Testing -rvds, -rvdd, -irvdd options..."
+res=$(test_parse -rvds)
+if [[ "$res" != *"--rvds"* ]]; then
+  echo "FAIL: -rvds not added to OCS_OPT (got: $res)"
+  exit 1
+fi
+
+res=$(test_parse -rvd)
+if [[ "$res" != *"--rvds"* ]]; then
+  echo "FAIL: -rvd legacy alias not mapped to --rvds in OCS_OPT (got: $res)"
+  exit 1
+fi
+
+res=$(test_parse -rvdd)
+if [[ "$res" != *"--rvdd"* ]]; then
+  echo "FAIL: -rvdd not added to OCS_OPT (got: $res)"
+  exit 1
+fi
+
+res=$(test_parse -irvdd)
+if [[ "$res" != *"--irvdd"* ]]; then
+  echo "FAIL: -irvdd not added to OCS_OPT (got: $res)"
+  exit 1
+fi
+
+res=$(test_parse -irvd)
+if [[ "$res" != *"--irvdd"* ]]; then
+  echo "FAIL: -irvd legacy alias not mapped to --irvdd in OCS_OPT (got: $res)"
+  exit 1
+fi
+
 echo "PASS: All options parsed and verified successfully!"
 exit 0

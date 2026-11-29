@@ -96,8 +96,11 @@ do_update_syslinux="yes"
 # Default not to put yes or no for encrypting the image dir
 encrypt_ocs_img=""
 gocrypt_ocs_img=""
-# Default to remove the ntfs volume dirty flag after it's restored.
-rm_ntfs_vol_dirty_flag="yes"
+# Default not to remove the ntfs volume dirty flag in source before saving.
+rm_src_ntfs_vol_dirty_flag="no"
+# Default to remove the ntfs volume dirty flag after it's restored on destination.
+rm_dest_ntfs_vol_dirty_flag="yes"
+rm_ntfs_vol_dirty_flag="$rm_dest_ntfs_vol_dirty_flag"
 # Default to save the file system in the partition or LV. If no, it means to save other info as a disk image. This is only for some special cases.
 do_fs_save="yes" 
 # Default to run ocs-update-initrd to update the initramfs of restored OS
@@ -534,6 +537,10 @@ parse_ocs_sr_cmd_options_with_dash() {
             # Remove page and hibernation files in MS windows
 	    rm_win_swap_hib="yes"
 	    shift; n_shift=$((n_shift+1));;
+    -rvds|--rvds|-rvd|--rvd)
+            # Remove NTFS volume dirty flag in source NTFS file system before saving it
+            rm_src_ntfs_vol_dirty_flag="yes"
+	    shift; n_shift=$((n_shift+1));;
     -sro|--source-read-only|--source-dev-armour)
             source_dev_armour="enable"
 	    shift; n_shift=$((n_shift+1));;
@@ -619,7 +626,14 @@ parse_ocs_sr_cmd_options_with_dash() {
     -icrc|--icrc)
 	    do_partclone_crc_check="no"
 	    shift; n_shift=$((n_shift+1));;
-    -irvd|--irvd)
+    -rvdd|--rvdd)
+            # Remove the NTFS volume dirty flag after the file system is restored.
+            rm_dest_ntfs_vol_dirty_flag="yes"
+            rm_ntfs_vol_dirty_flag="yes"
+	    shift; n_shift=$((n_shift+1));;
+    -irvdd|--irvdd|-irvd|--irvd)
+            # Skip removing the NTFS volume dirty flag after the file system is restored.
+            rm_dest_ntfs_vol_dirty_flag="no"
             rm_ntfs_vol_dirty_flag="no"
 	    shift; n_shift=$((n_shift+1));;
     -irhr|--irhr)
