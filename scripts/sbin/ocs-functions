@@ -3469,7 +3469,7 @@ swapoff_dev() {
   local sw_devs="$(format_dev_name_with_leading_dev $*)"  # e.g., /dev/sda1
   local fs_
   for id in $sw_devs; do
-    fs_="$(LC_ALL=C ocs-get-dev-info $id fs)"
+    fs_="$(LC_ALL=C ocs-get-dev-info $id fs 2>/dev/null)"
     if [ "$fs_" = "swap" ]; then
       swapoff $id
     fi
@@ -3477,7 +3477,15 @@ swapoff_dev() {
 } # end of swapoff_dev
 #
 turn_off_swap_LVM2_MDRAID() {
-  local d_devs="$(format_dev_name_with_leading_dev $*)"  # e.g., /dev/sda
+  local raw_devs=""
+  local id_
+  for id_ in "$@"; do
+    if ! is_reserved_dev_name "$id_" && [[ ! "$id_" =~ ^(PTUUID|SERIALNO|UUID|PARTUUID)= ]]; then
+      raw_devs="$raw_devs $id_"
+    fi
+  done
+  local d_devs=""
+  [ -n "$raw_devs" ] && d_devs="$(format_dev_name_with_leading_dev $raw_devs)"  # e.g., /dev/sda
   local sw_p fs_
   # Part 1: swap
   if [ -e "/lib/systemd/system/mkswapfile.service" ]; then
@@ -3489,7 +3497,7 @@ turn_off_swap_LVM2_MDRAID() {
     for id in $d_devs; do
       if is_whole_disk $id; then
         # Disk
-        sw_p="$(LC_ALL=C lsblk -npr -o name,fstype $id | grep -iw swap | awk -F" " '{print $1}')"
+        sw_p="$(LC_ALL=C lsblk -npr -o name,fstype $id 2>/dev/null | grep -iw swap | awk -F" " '{print $1}')"
         if [ -n "$sw_p" ]; then
           swapoff $sw_p | tee --append ${OCS_LOGFILE}
         fi
@@ -3511,11 +3519,11 @@ turn_off_swap_LVM2_MDRAID() {
   # they vanish from /proc/mdstat and we cannot back them up!
   if [[ "$ocs_sr_type" == *restore* ]]; then
     local md_stop_target=""
-    if [ -n "$*" ]; then
-      md_stop_target="$*"
-    elif [ -n "$target_hd" ]; then
+    if [ -n "$d_devs" ]; then
+      md_stop_target="$d_devs"
+    elif [ -n "$target_hd" ] && ! is_reserved_dev_name "$target_hd"; then
       md_stop_target="$target_hd"
-    elif [ -n "$ocs_sr_dev" ] && [[ "$ocs_sr_type" == *d2d* ]]; then
+    elif [ -n "$ocs_sr_dev" ] && [[ "$ocs_sr_type" == *d2d* ]] && ! is_reserved_dev_name "$ocs_sr_dev"; then
       md_stop_target="$ocs_sr_dev"
     fi
     if [ -n "$md_stop_target" ]; then
@@ -14512,6 +14520,8 @@ get_diskname() {
 is_block_device_with_fs() {
   local dev_=${1#/dev/*} # Input is like /dev/sda, so dev_ becomes sda
   local fs_
+  [ -z "$dev_" ] && return 1
+  is_reserved_dev_name "$dev_" && return 1
   # A bare block device without partitions, e.g., /dev/sda, but with file system
   # However, here dev_ can be /dev/sda1, too.
   # //NOTE// If it's LVM, then the fs is "LVM2_member" got from ocs-get-dev-info -> it's not a file system.
@@ -14528,6 +14538,9 @@ is_block_device_with_fs() {
 is_whole_disk() {
   local dev_=${1#/dev/*} # Input is like /dev/sda, so dev_ becomes sda
   local fs_
+
+  [ -z "$dev_" ] && return 1
+  is_reserved_dev_name "$dev_" && return 1
 
   # The rule is: when saving, if there is file system on the bare block device,
   # we treat it as a partition in Clonezilla.
@@ -17264,6 +17277,24 @@ strip_leading_dev() {
   echo "${stripped_devs[@]}"
 } # end of strip_leading_dev
 #
+is_reserved_dev_name() {
+  # Checks if a given device name or keyword is in ocs_reserved_dev_name
+  # Arguments:
+  #   $1 - The device name or keyword to check (e.g., "ask_user", "/dev/ask_user")
+  # Returns:
+  #   0 (true) if it's a reserved device name
+  #   1 (false) if it is not
+  local dev_="$1"
+  [ -z "$dev_" ] && return 1
+  local dev_name="${dev_#/dev/}"
+  local -A reserved_map
+  local word
+  for word in $ocs_reserved_dev_name; do
+    reserved_map["$word"]=1
+  done
+  [[ -v reserved_map["$dev_name"] ]]
+} # end of is_reserved_dev_name
+#
 format_dev_name_with_leading_dev() {
   # Takes a list of device names and keywords, and formats them by ensuring all
   # non-reserved device names have a "/dev/" prefix.
@@ -17286,15 +17317,14 @@ format_dev_name_with_leading_dev() {
 
   local -a formatted_names
   for item in "$@"; do
+    local bare_name="${item#"/dev/"}"
     # Check if the item is a key in our reserved words map. This is O(1) and very fast.
-    if [[ -v reserved_map["$item"] ]]; then
+    if [[ -v reserved_map["$bare_name"] ]]; then
       # It's a reserved word (e.g., "auto"), so add it to our list as-is.
-      formatted_names+=("$item")
+      formatted_names+=("$bare_name")
     else
       # It's a device name.
-      # First, normalize it by stripping any existing "/dev/" prefix.
-      local bare_name="${item#"/dev/"}"
-      # Then, add it to our list with the "/dev/" prefix guaranteed.
+      # Add it to our list with the "/dev/" prefix guaranteed.
       formatted_names+=("/dev/$bare_name")
     fi
   done
