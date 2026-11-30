@@ -117,6 +117,11 @@ echo "PASS: ocs-get-dev-info correctly mapped lsblk fstype=zfs_member to 'zfs' o
 # -----------------------------------------------------------------------------
 echo "--- Test 3: Testing is_partclone_support_fs logic ---"
 . scripts/sbin/ocs-functions
+if [ -f "/usr/share/drbl/lang/bash/en_US" ]; then
+  . "/usr/share/drbl/lang/bash/en_US"
+elif [ -f "../drbl/lang/bash/en_US" ]; then
+  . "../drbl/lang/bash/en_US"
+fi
 export ocs_batch_mode="on"
 
 # Subshell with a clean PATH lacking partclone.zfs

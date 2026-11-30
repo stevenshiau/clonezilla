@@ -9,6 +9,11 @@ echo "=== Running Hybrid Source Device Armour Tests ==="
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 export DRBL_SCRIPT_PATH="/usr/share/drbl"
 . "$SCRIPT_DIR/scripts/sbin/ocs-functions"
+if [ -f "/usr/share/drbl/lang/bash/en_US" ]; then
+  . "/usr/share/drbl/lang/bash/en_US"
+elif [ -f "$SCRIPT_DIR/../drbl/lang/bash/en_US" ]; then
+  . "$SCRIPT_DIR/../drbl/lang/bash/en_US"
+fi
 
 # -----------------------------------------------------------------------------
 # Test 1: Standard disk and partition write-blocking via blockdev --setro / --setrw
@@ -543,8 +548,8 @@ EOF
     echo "FAIL: Interactive user rejection 'n' should return 0 and enable armour (got rc=$rc)"
     exit 1
   fi
-  if [[ "$out_case_a4" != *"OK, we will enable source device armour (read-only mode)."* ]]; then
-    echo "FAIL: Expected 'OK, we will enable source device armour (read-only mode).' in output, got: $out_case_a4"
+  if [[ "$out_case_a4" != *"OK, we will enable source device armour (read-only mode), i.e., make the source device read-only."* ]]; then
+    echo "FAIL: Expected 'OK, we will enable source device armour (read-only mode), i.e., make the source device read-only.' in output, got: $out_case_a4"
     exit 1
   fi
   if [ "$source_dev_armour" != "enable" ] || [ "$rm_src_ntfs_vol_dirty_flag" != "no" ] || [ "$rm_win_swap_hib" != "no" ] || [ "$fsck_src_part_auto" != "no" ]; then
