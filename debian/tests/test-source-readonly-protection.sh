@@ -519,19 +519,69 @@ EOF
     exit 1
   fi
 
-  # Case A4: interactive mode + user answers 'n' -> should reject and return 1
+  # Case A4: interactive mode + user answers 'n' -> should enable armour, print warning message, and disable conflicting write actions
+  export source_dev_armour="enable"
+  export rm_src_ntfs_vol_dirty_flag="yes"
+  export rm_win_swap_hib="yes"
+  export fsck_src_part_auto="yes"
+  export fsck_src_part_intr="yes"
+  export rm_ntfs_vol_dirty_flag_src="yes"
+  export OCS_SRC_RO_DEPTH=0
+  unset source_dev_armour_conflict_resolved
+
+  TMP_A4_LOG="$TEST_DIR/a4.log"
+  enable_source_dev_armour "/dev/sda" <<< "n" > "$TMP_A4_LOG" 2>&1
+  rc=$?
+  out_case_a4="$(cat "$TMP_A4_LOG")"
+  if [ "$rc" -ne 0 ]; then
+    echo "FAIL: Interactive user rejection 'n' should return 0 and enable armour (got rc=$rc)"
+    exit 1
+  fi
+  if [[ "$out_case_a4" != *"OK, we will enable source device armour (read-only mode)."* ]]; then
+    echo "FAIL: Expected 'OK, we will enable source device armour (read-only mode).' in output, got: $out_case_a4"
+    exit 1
+  fi
+  if [ "$source_dev_armour" != "enable" ] || [ "$rm_src_ntfs_vol_dirty_flag" != "no" ] || [ "$rm_win_swap_hib" != "no" ] || [ "$fsck_src_part_auto" != "no" ]; then
+    echo "FAIL: Conflicting source write options were not reset to 'no' when user chose to enable armour!"
+    exit 1
+  fi
+  if [ ! -f "$OCS_SRC_RO_STATE_FILE" ]; then
+    echo "FAIL: Source device armour was not actually enabled (state file missing)!"
+    exit 1
+  fi
+
+  # Case A4-2: Subsequent call (e.g. task_saveparts after task_savedisk) should NOT ask again (only ask once)
+  # Even if called with empty input (EOF), it must return 0 without asking for input or hanging
+  TMP_A4_SUB_LOG="$TEST_DIR/a4_sub.log"
+  enable_source_dev_armour "/dev/sda" < /dev/null > "$TMP_A4_SUB_LOG" 2>&1
+  rc_subsequent=$?
+  out_case_a4_subsequent="$(cat "$TMP_A4_SUB_LOG")"
+  if [ "$rc_subsequent" -ne 0 ]; then
+    echo "FAIL: Subsequent call to enable_source_dev_armour failed (got rc=$rc_subsequent)"
+    exit 1
+  fi
+  if [[ "$out_case_a4_subsequent" == *"Do you want to disable source device armour"* ]]; then
+    echo "FAIL: Subsequent call prompted user again! It should only ask once."
+    exit 1
+  fi
+  disable_source_dev_armour --force
+
+  # Case A4-3: Verify localization support for msg_ok_will_enable_source_dev_armour
   export source_dev_armour="enable"
   export rm_src_ntfs_vol_dirty_flag="yes"
   export OCS_SRC_RO_DEPTH=0
+  unset source_dev_armour_conflict_resolved
+  export msg_ok_will_enable_source_dev_armour="好的，我們將為來源裝置啟用防寫保護 (唯讀模式)。"
 
-  set +e
-  enable_source_dev_armour "/dev/sda" <<< "n"
-  rc=$?
-  set -e
-  if [ "$rc" -eq 0 ]; then
-    echo "FAIL: Interactive user rejection 'n' should return error code 1"
+  TMP_A4_L10N_LOG="$TEST_DIR/a4_l10n.log"
+  enable_source_dev_armour "/dev/sda" <<< "n" > "$TMP_A4_L10N_LOG" 2>&1
+  out_case_a4_l10n="$(cat "$TMP_A4_L10N_LOG")"
+  if [[ "$out_case_a4_l10n" != *"好的，我們將為來源裝置啟用防寫保護 (唯讀模式)。"* ]]; then
+    echo "FAIL: Did not output localized msg_ok_will_enable_source_dev_armour, got: $out_case_a4_l10n"
     exit 1
   fi
+  unset msg_ok_will_enable_source_dev_armour
+  disable_source_dev_armour --force
 
   # Case A5: explicit source_dev_armour="enable" + rm_dest_ntfs_vol_dirty_flag="yes" -> should SUCCEED
   # Destination NTFS dirty flag removal must not conflict with source device armour!

@@ -19168,7 +19168,7 @@ enable_source_dev_armour() {
 
   # Check for mutually exclusive write options on source
   local rm_src_flag="${rm_src_ntfs_vol_dirty_flag:-${rm_ntfs_vol_dirty_flag_src:-no}}"
-  if [ "$rm_win_swap_hib" = "yes" ] || [ "$fsck_src_part_auto" = "yes" ] || [ "$fsck_src_part_intr" = "yes" ] || [ "$rm_src_flag" = "yes" ]; then
+  if [ "$source_dev_armour_conflict_resolved" != "yes" ] && { [ "$rm_win_swap_hib" = "yes" ] || [ "$fsck_src_part_auto" = "yes" ] || [ "$fsck_src_part_intr" = "yes" ] || [ "$rm_src_flag" = "yes" ]; }; then
     if [ "$is_forced" = "yes" ]; then
       [ "$BOOTUP" = "color" ] && $SETCOLOR_WARNING
       echo "${msg_source_dev_armour_conflict_options:-Error: Source device armour (read-only mode) cannot be combined with source-modifying options (-rm-win-swap-hib, -fsck-src-part, -rvds)!}" | tee --append ${OCS_LOGFILE}
@@ -19200,15 +19200,21 @@ enable_source_dev_armour() {
         esac
       fi
 
+      export source_dev_armour_conflict_resolved="yes"
       if [ "$ans_disable_armour" = "yes" ]; then
-        echo "Disabling source device armour as requested..." | tee --append ${OCS_LOGFILE}
-        source_dev_armour="disable"
+        echo "${msg_disabling_source_dev_armour:-Disabling source device armour as requested...}" | tee --append ${OCS_LOGFILE}
+        export source_dev_armour="disable"
         return 0
       else
-        [ "$BOOTUP" = "color" ] && $SETCOLOR_FAILURE
-        echo "$msg_program_stop!" | tee --append ${OCS_LOGFILE}
+        [ "$BOOTUP" = "color" ] && $SETCOLOR_WARNING
+        echo "${msg_ok_will_enable_source_dev_armour:-OK, we will enable source device armour (read-only mode).}" | tee --append ${OCS_LOGFILE}
         [ "$BOOTUP" = "color" ] && $SETCOLOR_NORMAL
-        return 1
+        export source_dev_armour="enable"
+        export rm_win_swap_hib="no"
+        export fsck_src_part_auto="no"
+        export fsck_src_part_intr="no"
+        export rm_src_ntfs_vol_dirty_flag="no"
+        export rm_ntfs_vol_dirty_flag_src="no"
       fi
     else
       echo "Notice: Skipping source device write-blocking armour because write action was requested on source device." | tee --append ${OCS_LOGFILE}
@@ -19397,6 +19403,7 @@ disable_source_dev_armour() {
     fi
   fi
   OCS_SRC_RO_DEPTH=0
+  unset source_dev_armour_conflict_resolved 2>/dev/null || true
 
   if [ ! -f "$OCS_SRC_RO_STATE_FILE" ]; then
     return 0
