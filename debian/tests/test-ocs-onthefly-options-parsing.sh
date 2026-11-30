@@ -194,5 +194,12 @@ if [[ "$clean_opts" != *"-rvdd"* || "$clean_opts" != *"-irvdd"* ]]; then
   exit 1
 fi
 
+# Test 8: Verify -irvdd is present in expert mode checklist menu in sbin/ocs-onthefly
+echo "Testing presence of -irvdd in ocs-onthefly expert checklist menu..."
+if ! grep -qE '"-irvdd[[:space:]]+"' sbin/ocs-onthefly; then
+  echo "FAIL: -irvdd option missing from expert mode checklist in sbin/ocs-onthefly!"
+  exit 1
+fi
+
 echo "PASS: All ocs-onthefly options parsing assertions passed successfully!"
 exit 0

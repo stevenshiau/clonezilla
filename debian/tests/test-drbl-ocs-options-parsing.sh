@@ -240,5 +240,20 @@ if [[ "$res" != *"--irvdd"* ]]; then
   exit 1
 fi
 
+# Test 10: Verify -rvds and -irvdd are present in drbl-functions checklist menus
+echo "Testing presence of -rvds and -irvdd in drbl-functions checklist menus..."
+DRBL_FUNC_PATH="${DRBL_SCRIPT_PATH:-/usr/share/drbl}/sbin/drbl-functions"
+[ ! -f "$DRBL_FUNC_PATH" ] && DRBL_FUNC_PATH="/root/drbl/scripts/sbin/drbl-functions"
+
+if ! grep -qE '"-rvds[[:space:]]+"' "$DRBL_FUNC_PATH"; then
+  echo "FAIL: -rvds option missing from checklist in $DRBL_FUNC_PATH!"
+  exit 1
+fi
+
+if ! grep -qE '"-irvdd"' "$DRBL_FUNC_PATH"; then
+  echo "FAIL: -irvdd option missing from checklist in $DRBL_FUNC_PATH!"
+  exit 1
+fi
+
 echo "PASS: All options parsed and verified successfully!"
 exit 0
