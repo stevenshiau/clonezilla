@@ -19170,10 +19170,46 @@ enable_source_dev_armour() {
   local rm_src_flag="${rm_src_ntfs_vol_dirty_flag:-${rm_ntfs_vol_dirty_flag_src:-no}}"
   if [ "$rm_win_swap_hib" = "yes" ] || [ "$fsck_src_part_auto" = "yes" ] || [ "$fsck_src_part_intr" = "yes" ] || [ "$rm_src_flag" = "yes" ]; then
     if [ "$is_forced" = "yes" ]; then
-      [ "$BOOTUP" = "color" ] && $SETCOLOR_FAILURE
-      echo "Error: Source device armour (read-only mode) cannot be combined with source-modifying options (-rm-win-swap-hib, -fsck-src-part, -rvd)!" | tee --append ${OCS_LOGFILE}
+      [ "$BOOTUP" = "color" ] && $SETCOLOR_WARNING
+      echo "${msg_source_dev_armour_conflict_options:-Error: Source device armour (read-only mode) cannot be combined with source-modifying options (-rm-win-swap-hib, -fsck-src-part, -rvds)!}" | tee --append ${OCS_LOGFILE}
       [ "$BOOTUP" = "color" ] && $SETCOLOR_NORMAL
-      return 1
+
+      # In non-interactive or batch mode, we cannot prompt the user
+      if [ "$ocs_batch_mode" = "on" ] || [ "$batch_mode" = "on" ] || [ "$batch" = "yes" ]; then
+        [ "$BOOTUP" = "color" ] && $SETCOLOR_FAILURE
+        echo "$msg_program_stop!" | tee --append ${OCS_LOGFILE}
+        [ "$BOOTUP" = "color" ] && $SETCOLOR_NORMAL
+        return 1
+      fi
+
+      # Ask user if they want to disable read-only (armour mode)
+      local ans_disable_armour=""
+      if [ "$ocs_prompt_mode" = "tui" ] && [ -n "$DIA" ]; then
+        $DIA --backtitle "$msg_nchc_free_software_labs" --title "$msg_nchc_clonezilla" \
+          --defaultno --yesno "${msg_source_dev_armour_conflict_options:-Source device armour (read-only mode) cannot be combined with source-modifying options (-rm-win-swap-hib, -fsck-src-part, -rvds)!}\n\n${msg_do_you_want_to_disable_source_dev_armour:-Do you want to disable source device armour (read-only mode)?}" 0 0
+        case "$?" in
+          0) ans_disable_armour="yes" ;;
+          *) ans_disable_armour="no" ;;
+        esac
+      else
+        echo -n "${msg_do_you_want_to_disable_source_dev_armour:-Do you want to disable source device armour (read-only mode)?} [y/N] "
+        read ans_disable_armour
+        case "$ans_disable_armour" in
+          y|Y|[yY][eE][sS]) ans_disable_armour="yes" ;;
+          *) ans_disable_armour="no" ;;
+        esac
+      fi
+
+      if [ "$ans_disable_armour" = "yes" ]; then
+        echo "Disabling source device armour as requested..." | tee --append ${OCS_LOGFILE}
+        source_dev_armour="disable"
+        return 0
+      else
+        [ "$BOOTUP" = "color" ] && $SETCOLOR_FAILURE
+        echo "$msg_program_stop!" | tee --append ${OCS_LOGFILE}
+        [ "$BOOTUP" = "color" ] && $SETCOLOR_NORMAL
+        return 1
+      fi
     else
       echo "Notice: Skipping source device write-blocking armour because write action was requested on source device." | tee --append ${OCS_LOGFILE}
       return 0

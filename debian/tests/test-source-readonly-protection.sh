@@ -472,38 +472,70 @@ EOF
   export OCS_SRC_RO_STATE_FILE="$TEST_DIR/state_file"
   export OCS_SRC_RO_DEPTH=0
 
-  # Case A1: explicit source_dev_armour="enable" + rm_win_swap_hib="yes" -> error
+  # Case A1: batch mode + explicit source_dev_armour="enable" + rm_win_swap_hib="yes" -> error
   export source_dev_armour="enable"
   export rm_win_swap_hib="yes"
   export fsck_src_part_auto="no"
   export fsck_src_part_intr="no"
   export rm_src_ntfs_vol_dirty_flag="no"
+  export ocs_batch_mode="on"
 
   set +e
   enable_source_dev_armour "/dev/sda"
   rc=$?
   set -e
   if [ "$rc" -eq 0 ]; then
-    echo "FAIL: Expected error return code when combining source_dev_armour=enable and rm_win_swap_hib=yes"
+    echo "FAIL: Expected error return code in batch mode when combining source_dev_armour=enable and rm_win_swap_hib=yes"
     exit 1
   fi
 
-  # Case A2: explicit source_dev_armour="enable" + rm_src_ntfs_vol_dirty_flag="yes" -> error
+  # Case A2: batch mode + explicit source_dev_armour="enable" + rm_src_ntfs_vol_dirty_flag="yes" (-rvds) -> error
   export rm_win_swap_hib="no"
+  export rm_src_ntfs_vol_dirty_flag="yes"
+  export OCS_SRC_RO_DEPTH=0
+  export ocs_batch_mode="on"
+
+  set +e
+  enable_source_dev_armour "/dev/sda"
+  rc=$?
+  set -e
+  if [ "$rc" -eq 0 ]; then
+    echo "FAIL: Expected error return code in batch mode when combining source_dev_armour=enable and rm_src_ntfs_vol_dirty_flag=yes"
+    exit 1
+  fi
+
+  # Case A3: interactive mode + user answers 'y' to disable armour -> should succeed and set source_dev_armour="disable"
+  export source_dev_armour="enable"
+  export rm_src_ntfs_vol_dirty_flag="yes"
+  export ocs_batch_mode="off"
+  export batch_mode="off"
+  export batch="no"
+  export OCS_SRC_RO_DEPTH=0
+
+  enable_source_dev_armour "/dev/sda" <<< "y"
+  rc=$?
+  if [ "$rc" -ne 0 ] || [ "$source_dev_armour" != "disable" ]; then
+    echo "FAIL: Interactive user confirmation 'y' should disable armour and return 0 (got rc=$rc, armour=$source_dev_armour)"
+    exit 1
+  fi
+
+  # Case A4: interactive mode + user answers 'n' -> should reject and return 1
+  export source_dev_armour="enable"
   export rm_src_ntfs_vol_dirty_flag="yes"
   export OCS_SRC_RO_DEPTH=0
 
   set +e
-  enable_source_dev_armour "/dev/sda"
+  enable_source_dev_armour "/dev/sda" <<< "n"
   rc=$?
   set -e
   if [ "$rc" -eq 0 ]; then
-    echo "FAIL: Expected error return code when combining source_dev_armour=enable and rm_src_ntfs_vol_dirty_flag=yes"
+    echo "FAIL: Interactive user rejection 'n' should return error code 1"
     exit 1
   fi
 
-  # Case A3: explicit source_dev_armour="enable" + rm_dest_ntfs_vol_dirty_flag="yes" -> should SUCCEED
+  # Case A5: explicit source_dev_armour="enable" + rm_dest_ntfs_vol_dirty_flag="yes" -> should SUCCEED
   # Destination NTFS dirty flag removal must not conflict with source device armour!
+  export source_dev_armour="enable"
   export rm_src_ntfs_vol_dirty_flag="no"
   export rm_dest_ntfs_vol_dirty_flag="yes"
   export OCS_SRC_RO_DEPTH=0
