@@ -512,10 +512,16 @@ EOF
   export batch="no"
   export OCS_SRC_RO_DEPTH=0
 
-  enable_source_dev_armour "/dev/sda" <<< "y"
+  TMP_A3_LOG="$TEST_DIR/a3.log"
+  enable_source_dev_armour "/dev/sda" <<< "y" > "$TMP_A3_LOG" 2>&1
   rc=$?
+  out_case_a3="$(cat "$TMP_A3_LOG")"
   if [ "$rc" -ne 0 ] || [ "$source_dev_armour" != "disable" ]; then
     echo "FAIL: Interactive user confirmation 'y' should disable armour and return 0 (got rc=$rc, armour=$source_dev_armour)"
+    exit 1
+  fi
+  if [[ "$out_case_a3" != *"Disabling source device armour as requested, i.e., the source device can be modified..."* ]]; then
+    echo "FAIL: Expected 'Disabling source device armour as requested, i.e., the source device can be modified...' in output, got: $out_case_a3"
     exit 1
   fi
 
