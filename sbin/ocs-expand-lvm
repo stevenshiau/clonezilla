@@ -106,7 +106,13 @@ expand_LV_in_VG() {
       echo "Device $lv is a thin pool container. Skip filesystem resizing."
       [ "$BOOTUP" = "color" ] && $SETCOLOR_NORMAL
     elif [ -b "$lv" -o -e "$lv" ]; then
-      $dry_run_prefix ocs-resize-part --batch $lv
+      if [ "$(blockdev --getro "$lv" 2>/dev/null)" = "1" ]; then
+        [ "$BOOTUP" = "color" ] && $SETCOLOR_WARNING
+        echo "Block device \"$lv\" is in read-only mode! Skip filesystem resizing."
+        [ "$BOOTUP" = "color" ] && $SETCOLOR_NORMAL
+      else
+        $dry_run_prefix ocs-resize-part --batch $lv
+      fi
     else
       [ "$BOOTUP" = "color" ] && $SETCOLOR_WARNING
       echo "Block device \"$lv\" not found! Skip filesystem resizing."
@@ -230,8 +236,16 @@ if [ -z "$all_vgs" ]; then
 fi
 echo "Found VG(s): $all_vgs"
 # Expand the PV after enlarging the partition.
-ocs-lvm2-start
-[ "${#lvm_filter_opt[@]}" -gt 0 ] && LC_ALL=C vgchange -K -a y "${lvm_filter_opt[@]}" 2>/dev/null || true
+if [ "${#lvm_filter_opt[@]}" -gt 0 ]; then
+  modprobe dm_mod 2>/dev/null || true
+  # Deactivate any duplicate/conflicting active VGs from other disks before activating with device filter
+  for ivg in $all_vgs; do
+    vgchange -an "$ivg" 2>/dev/null || true
+  done
+  LC_ALL=C vgchange -K -a y "${lvm_filter_opt[@]}" 2>/dev/null || true
+else
+  ocs-lvm2-start
+fi
 for ivg in $all_vgs; do
   # Get the PV from VG
   pv_resize_flag=""

@@ -192,6 +192,41 @@ fi
 echo "PASS: Test 3: Already-mounted partition check passed."
 
 # -------------------------------------------------------------
+# Test 3b: Read-only Block Device Check
+# -------------------------------------------------------------
+echo "--- Test 3b: Read-only Block Device Check ---"
+cat << 'EOF' > "$MOCK_BIN/blockdev"
+#!/bin/bash
+if [ "$1" = "--getro" ]; then
+  if [ -f "$MOCK_RO_FILE" ]; then
+    cat "$MOCK_RO_FILE"
+  else
+    echo "0"
+  fi
+  exit 0
+fi
+exit 0
+EOF
+chmod +x "$MOCK_BIN/blockdev"
+
+export MOCK_RO_FILE="$TMP_DIR/mock_ro"
+echo "1" > "$MOCK_RO_FILE"
+set +e
+ro_out="$(PATH="$MOCK_BIN:$PATH" "$RESIZE_SCRIPT" -b /dev/mock_test_dev 2>&1)"
+rc_ro=$?
+set -e
+if [ "$rc_ro" -ne 1 ]; then
+  echo "FAIL: Expected exit code 1 for read-only device, got $rc_ro!"
+  exit 1
+fi
+if [[ "$ro_out" != *"is in read-only mode"* ]]; then
+  echo "FAIL: Expected 'is in read-only mode' warning, got: $ro_out"
+  exit 1
+fi
+echo "0" > "$MOCK_RO_FILE"
+echo "PASS: Test 3b: Read-only block device check passed."
+
+# -------------------------------------------------------------
 # Test 4: Unknown / Unsupported Filesystem
 # -------------------------------------------------------------
 echo "--- Test 4: Unknown / Unsupported Filesystem ---"
