@@ -630,6 +630,31 @@ EOF
     exit 1
   fi
 
+  # Case D: Standalone check_and_resolve_source_dev_armour_conflict before confirmation
+  export source_dev_armour="enable"
+  export rm_src_ntfs_vol_dirty_flag="yes"
+  export ocs_batch_mode="off"
+  export batch_mode="off"
+  export batch="no"
+  unset source_dev_armour_conflict_resolved
+
+  TMP_D_LOG="$TEST_DIR/d.log"
+  check_and_resolve_source_dev_armour_conflict <<< "n" > "$TMP_D_LOG" 2>&1
+  rc=$?
+  out_case_d="$(cat "$TMP_D_LOG")"
+  if [ "$rc" -ne 0 ]; then
+    echo "FAIL: Standalone check_and_resolve_source_dev_armour_conflict failed (got rc=$rc)"
+    exit 1
+  fi
+  if [ "$source_dev_armour_conflict_resolved" != "yes" ]; then
+    echo "FAIL: source_dev_armour_conflict_resolved not set by check_and_resolve_source_dev_armour_conflict"
+    exit 1
+  fi
+  if [ "$rm_src_ntfs_vol_dirty_flag" != "no" ]; then
+    echo "FAIL: rm_src_ntfs_vol_dirty_flag not reset to 'no' when user chose 'n'"
+    exit 1
+  fi
+
   echo "  PASS: Conflicting options correctly handled."
 )
 

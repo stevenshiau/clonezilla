@@ -4400,7 +4400,16 @@ prepare_ecryptfs_mount_point_if_necessary() {
 } # end of prepare_ecryptfs_mount_point_if_necessary
 #
 task_processing_after_parameters_checked() {
-  #
+  # Check and resolve source device armour conflict with source-modifying options before confirmation
+  case "$ocs_sr_type" in
+    savedisk|saveparts)
+      check_and_resolve_source_dev_armour_conflict || {
+        echo "$msg_program_stop!"
+        my_ocs_exit 1
+      }
+      ;;
+  esac
+
   if [ "$run_prerun_dir" = "yes" ]; then
     echo $msg_delimiter_star_line | tee -a $OCS_LOGFILE
     echo "Start to run the program(s) in $OCS_PRERUN_DIR..." | tee -a $OCS_LOGFILE
@@ -19129,30 +19138,7 @@ is_recorded_source_armour_dev() {
 } # end of is_recorded_source_armour_dev
 is_recorded_source_ro_dev() { is_recorded_source_armour_dev "$@"; }
 
-enable_source_dev_armour() {
-  # Function to enable hybrid read-only write-blocking armour on source device(s).
-  # Prevents Clonezilla or background processes from modifying source disks, partitions,
-  # MDRAID arrays, LVM volumes, LUKS encrypted mappings, multipath devices, and eMMC boot partitions
-  # during saving or cloning.
-  #
-  # Architecture:
-  # 1. Native MDRAID read-only: Array switched to mdadm --readonly first so kernel RAID
-  #    driver does not write superblocks, resync, or flag members faulty.
-  # 2. Native LVM read-only: Volume Groups activated with vgchange -a y -r or LVs switched
-  #    to read-only so Device Mapper tables enforce read-only semantics cleanly.
-  # 3. Multipath expansion: Automatically includes all underlying paths for aggregate multipath devices.
-  # 4. Device hierarchy traversal: Queries sysfs holders and slaves to protect layered devices.
-  # 5. eMMC boot protection: Enforces hardware write-protection (force_ro=1).
-  # 6. Kernel block layer read-only: blockdev --setro applied to disks, partitions, MD devices,
-  #    and LVs, recording original state via blockdev --getro for accurate restoration.
-  # 7. Re-entrancy counter to handle nested calls (e.g. task_savedisk -> task_saveparts).
-  local dev_list="$*"
-  local idev p bdev blk_devs=""
-  local auto_mds imd imd_name
-  local vgs_list="" pv_cand pv_cand_list vg vg_name lv ro_status
-
-  [ -z "$dev_list" ] && return 0
-
+check_and_resolve_source_dev_armour_conflict() {
   # Check if source device armour is disabled via config or parameter
   local armour_mode="${source_dev_armour:-enable}"
   case "$armour_mode" in
@@ -19220,9 +19206,55 @@ enable_source_dev_armour() {
       fi
     else
       echo "Notice: Skipping source device write-blocking armour because write action was requested on source device." | tee --append ${OCS_LOGFILE}
+      export source_dev_armour="disable"
+      export source_dev_armour_conflict_resolved="yes"
       return 0
     fi
   fi
+  return 0
+} # end of check_and_resolve_source_dev_armour_conflict
+
+enable_source_dev_armour() {
+  # Function to enable hybrid read-only write-blocking armour on source device(s).
+  # Prevents Clonezilla or background processes from modifying source disks, partitions,
+  # MDRAID arrays, LVM volumes, LUKS encrypted mappings, multipath devices, and eMMC boot partitions
+  # during saving or cloning.
+  #
+  # Architecture:
+  # 1. Native MDRAID read-only: Array switched to mdadm --readonly first so kernel RAID
+  #    driver does not write superblocks, resync, or flag members faulty.
+  # 2. Native LVM read-only: Volume Groups activated with vgchange -a y -r or LVs switched
+  #    to read-only so Device Mapper tables enforce read-only semantics cleanly.
+  # 3. Multipath expansion: Automatically includes all underlying paths for aggregate multipath devices.
+  # 4. Device hierarchy traversal: Queries sysfs holders and slaves to protect layered devices.
+  # 5. eMMC boot protection: Enforces hardware write-protection (force_ro=1).
+  # 6. Kernel block layer read-only: blockdev --setro applied to disks, partitions, MD devices,
+  #    and LVs, recording original state via blockdev --getro for accurate restoration.
+  # 7. Re-entrancy counter to handle nested calls (e.g. task_savedisk -> task_saveparts).
+  local dev_list="$*"
+  local idev p bdev blk_devs=""
+  local auto_mds imd imd_name
+  local vgs_list="" pv_cand pv_cand_list vg vg_name lv ro_status
+
+  [ -z "$dev_list" ] && return 0
+
+  # Check for mutually exclusive write options on source
+  check_and_resolve_source_dev_armour_conflict || return 1
+
+  # Check if source device armour is disabled via config or parameter
+  local armour_mode="${source_dev_armour:-enable}"
+  case "$armour_mode" in
+    disable|disabled|no|false|0|off)
+      return 0
+      ;;
+  esac
+
+  local is_forced="no"
+  case "$armour_mode" in
+    enable|enabled|yes|true|1|on)
+      is_forced="yes"
+      ;;
+  esac
 
   # Handle re-entrancy
   OCS_SRC_RO_DEPTH=$((OCS_SRC_RO_DEPTH + 1))
