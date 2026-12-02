@@ -11808,7 +11808,16 @@ task_restoreparts() {
   # swap partition
   # Only when restoredisk (including unicast & multicast restoredisk, i.e. restoredisk or multicast_restoredisk), we will recreate swap partition. If the swap partition is encrypted, and we re-create it, the restored OS will complain that.
   if [ -n "$(echo "$ocs_sr_type" | grep -Ei "restoredisk")" ]; then
-    for ihd in $target_hd; do
+    local processed_swap_parts=""
+    local swap_search_hds="$target_hd"
+    if [ -n "$INTENDED_TARGET_HD" ]; then
+      for ihd in $INTENDED_TARGET_HD; do
+        if [ -z "$(echo "$swap_search_hds" | grep -Ew "$ihd" 2>/dev/null)" ]; then
+          swap_search_hds="$swap_search_hds $ihd"
+        fi
+      done
+    fi
+    for ihd in $swap_search_hds; do
       # Get the partition type from parted output
       # Decide if the partition is gpt or mbr
       ptype="$(get_partition_table_type_from_img "$target_dir_fullpath" "${ihd}")"
@@ -11831,6 +11840,7 @@ task_restoreparts() {
           fi
           echo "mkswap $label_opt $uuid_opt /dev/$partition" | tee --append $OCS_LOGFILE
           mkswap $label_opt $uuid_opt /dev/$partition | tee --append $OCS_LOGFILE
+          processed_swap_parts="$processed_swap_parts $partition"
           echo $msg_delimiter_star_line | tee --append $OCS_LOGFILE
         done
         ;;
@@ -11852,6 +11862,7 @@ task_restoreparts() {
           fi
           echo "mkswap $label_opt $uuid_opt /dev/$partition" | tee --append $OCS_LOGFILE
           mkswap $label_opt $uuid_opt /dev/$partition | tee --append $OCS_LOGFILE
+          processed_swap_parts="$processed_swap_parts $partition"
           echo $msg_delimiter_star_line | tee --append $OCS_LOGFILE
         done
         ;;
@@ -11866,6 +11877,10 @@ task_restoreparts() {
             local mapped_swp="$(awk -v m="$ihd" '$1==m {print $2}' "$target_dir_fullpath/md_tgt_map.info")"
             [ -n "$mapped_swp" ] && swp_tgt_dev="$mapped_swp"
           fi
+          # Ensure MD array is read-write before mkswap
+          if [[ "$swp_tgt_dev" =~ ^md[0-9]+ ]] && type mdadm &>/dev/null; then
+            mdadm --readwrite "/dev/$swp_tgt_dev" >/dev/null 2>&1 || true
+          fi
           echo "Found the swap partition /dev/$swp_tgt_dev info in the image dir, create it by:" | tee --append $OCS_LOGFILE
           UUID=""
           LABEL=""
@@ -11876,10 +11891,56 @@ task_restoreparts() {
           [ -n "$LABEL" ] && label_opt="-L $LABEL"
           echo "mkswap $label_opt $uuid_opt /dev/$swp_tgt_dev" | tee --append $OCS_LOGFILE
           mkswap $label_opt $uuid_opt /dev/$swp_tgt_dev | tee --append $OCS_LOGFILE
+          processed_swap_parts="$processed_swap_parts $swp_tgt_dev"
           echo $msg_delimiter_star_line | tee --append $OCS_LOGFILE
         fi
         ;;
       esac
+    done
+
+    # Recreate standalone swap devices recorded in image (e.g. swappt-md126.info).
+    # In MDRAID or standalone device configurations, swap resides on an active array device
+    # (e.g. /dev/md126) which might not be represented as an MBR/GPT partition inside target_hd.
+    for swp_info in "$target_dir_fullpath"/swappt-*.info; do
+      [ -e "$swp_info" ] || continue
+      local swp_fn="$(basename "$swp_info" .info)"
+      local swp_dev="${swp_fn#swappt-}"
+      local swp_tgt_dev="$swp_dev"
+      if [ -e "$target_dir_fullpath/md_tgt_map.info" ]; then
+        local mapped_swp="$(awk -v m="$swp_dev" '$1==m {print $2}' "$target_dir_fullpath/md_tgt_map.info")"
+        [ -n "$mapped_swp" ] && swp_tgt_dev="$mapped_swp"
+      fi
+      local dev_exists="no"
+      if [ -b "/dev/$swp_tgt_dev" ] || [ -e "/dev/$swp_tgt_dev" ]; then
+        dev_exists="yes"
+      elif type mdadm &>/dev/null && [ -f /proc/mdstat ] && grep -qE "^${swp_tgt_dev}[[:space:]]*:" /proc/mdstat 2>/dev/null; then
+        dev_exists="yes"
+      else
+        gen_proc_partitions_map_file
+        if [ -f "$partition_table" ] && grep -qE "[[:space:]]+${swp_tgt_dev}$" "$partition_table" 2>/dev/null; then
+          dev_exists="yes"
+        fi
+        [ -f "$partition_table" ] && rm -f "$partition_table"
+      fi
+      if [ "$dev_exists" = "yes" ]; then
+        if [ -z "$processed_swap_parts" ] || [ -z "$(echo "$processed_swap_parts" | grep -Ew "$swp_tgt_dev" 2>/dev/null)" ]; then
+          if [[ "$swp_tgt_dev" =~ ^md[0-9]+ ]] && type mdadm &>/dev/null; then
+            mdadm --readwrite "/dev/$swp_tgt_dev" >/dev/null 2>&1 || true
+          fi
+          echo "Found standalone swap device /dev/$swp_tgt_dev info in the image dir, create it by:" | tee --append $OCS_LOGFILE
+          UUID=""
+          LABEL=""
+          . "$swp_info"
+          uuid_opt=""
+          label_opt=""
+          [ -n "$UUID" ] && uuid_opt="-U $UUID"
+          [ -n "$LABEL" ] && label_opt="-L $LABEL"
+          echo "mkswap $label_opt $uuid_opt /dev/$swp_tgt_dev" | tee --append $OCS_LOGFILE
+          mkswap $label_opt $uuid_opt /dev/$swp_tgt_dev | tee --append $OCS_LOGFILE
+          processed_swap_parts="$processed_swap_parts $swp_tgt_dev"
+          echo $msg_delimiter_star_line | tee --append $OCS_LOGFILE
+        fi
+      fi
     done
   fi
 
