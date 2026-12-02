@@ -26,17 +26,29 @@ setup_mock_devices() {
   mkdir -p "$MOCK_NVME0N2P1/EFI/redhat"
 
   # Separate /boot partition in nvme0n2p2
-  mkdir -p "$MOCK_NVME0N2P2/grub2"
+  mkdir -p "$MOCK_NVME0N2P2/grub2" "$MOCK_NVME0N2P2/loader/entries"
   touch "$MOCK_NVME0N2P2/grub2/grub.cfg"
   local kver="6.12.0-124.40.1.el10_1.x86_64"
   touch "$MOCK_NVME0N2P2/vmlinuz-$kver"
   touch "$MOCK_NVME0N2P2/initramfs-$kver.img"
 
+  cat <<'EOF' > "$MOCK_NVME0N2P2/loader/entries/test.conf"
+title Red Hat Enterprise Linux (6.12.0-124.40.1.el10_1.x86_64) 10.0
+version 6.12.0-124.40.1.el10_1.x86_64
+linux /vmlinuz-6.12.0-124.40.1.el10_1.x86_64
+initrd /initramfs-6.12.0-124.40.1.el10_1.x86_64.img
+options root=UUID=03e80ef1-2f06-41f7-8dce-97aad687f4d4 ro resume=UUID=0e516405-9835-4e07-9263-4b15053a8d41 rd.md.uuid=af310e93:c57837c2:a8b34376:5722e14b
+EOF
+
   # MDRAID root filesystem in md127
   mkdir -p "$MOCK_MD127/boot"
-  mkdir -p "$MOCK_MD127/etc"
+  mkdir -p "$MOCK_MD127/etc/default"
   mkdir -p "$MOCK_MD127/usr/bin"
   mkdir -p "$MOCK_MD127/bin"
+
+  cat <<'EOF' > "$MOCK_MD127/etc/default/grub"
+GRUB_CMDLINE_LINUX="resume=UUID=0e516405-9835-4e07-9263-4b15053a8d41 rd.md.uuid=af310e93:c57837c2:a8b34376:5722e14b rhgb quiet"
+EOF
 
   cat <<'EOF' > "$MOCK_MD127/etc/os-release"
 NAME="Red Hat Enterprise Linux"
@@ -91,6 +103,9 @@ export -f mount
 
 unmount_wait_and_try() {
   echo "unmount_wait_and_try \$*" >> /tmp/mock_ocs_update_initrd.log
+  if [[ -d "\$1" && ( "\$1" == /tmp/hd_img.* || "\$1" == /tmp/root_reinst.* ) ]]; then
+    cp -r "\$1"/* "$MOCK_MD127/" 2>/dev/null || true
+  fi
   if [[ -d "\$1" && "\$1" == /tmp/* ]]; then
     rm -rf "\$1"/* 2>/dev/null || true
   fi
@@ -125,12 +140,16 @@ chroot() {
     cp -r "$MOCK_NVME0N2P2"/* "\$mnt/\$boot_mnt/" 2>/dev/null || true
     return 0
   elif [[ "\$1" == "umount" ]]; then
+    local boot_mnt="\$2"
+    [ -n "\$boot_mnt" ] && cp -r "\$mnt/\$boot_mnt"/* "$MOCK_NVME0N2P2/" 2>/dev/null || true
     return 0
   elif [[ "\$1" == /initrd-sh-* ]]; then
     local sh_path="\$mnt/\$1"
     local dracut_line
     dracut_line="\$(grep -E "^dracut" "\$sh_path" 2>/dev/null)"
     echo "mock-dracut called with args: \$dracut_line" >> /tmp/mock_dracut_execution.log
+    [ -d "\$mnt/boot" ] && cp -r "\$mnt/boot"/* "$MOCK_NVME0N2P2/" 2>/dev/null || true
+    [ -d "\$mnt/etc" ] && cp -r "\$mnt/etc" "$MOCK_MD127/" 2>/dev/null || true
     return 0
   else
     return 0
@@ -180,7 +199,32 @@ RUNNER_EOF
     return 1
   fi
 
-  echo "PASS: $test_name (dracut called with -N on MDRAID root)"
+  # Verify noresume and rd.auto=1 were configured
+  if ! grep -q "noresume" "$MOCK_NVME0N2P2/loader/entries/test.conf" 2>/dev/null; then
+    echo "FAIL: Expected 'noresume' in $MOCK_NVME0N2P2/loader/entries/test.conf!"
+    cat "$MOCK_NVME0N2P2/loader/entries/test.conf" 2>/dev/null || true
+    return 1
+  fi
+
+  if ! grep -q "rd.auto=1" "$MOCK_NVME0N2P2/loader/entries/test.conf" 2>/dev/null; then
+    echo "FAIL: Expected 'rd.auto=1' in $MOCK_NVME0N2P2/loader/entries/test.conf!"
+    cat "$MOCK_NVME0N2P2/loader/entries/test.conf" 2>/dev/null || true
+    return 1
+  fi
+
+  if ! grep -q "noresume" "$MOCK_MD127/etc/default/grub" 2>/dev/null; then
+    echo "FAIL: Expected 'noresume' in $MOCK_MD127/etc/default/grub!"
+    cat "$MOCK_MD127/etc/default/grub" 2>/dev/null || true
+    return 1
+  fi
+
+  if ! grep -q "noresume" "$MOCK_MD127/etc/cmdline.d/99-mdraid-compat.conf" 2>/dev/null; then
+    echo "FAIL: Expected 'noresume' in $MOCK_MD127/etc/cmdline.d/99-mdraid-compat.conf!"
+    cat "$MOCK_MD127/etc/cmdline.d/99-mdraid-compat.conf" 2>/dev/null || true
+    return 1
+  fi
+
+  echo "PASS: $test_name (dracut called with -N on MDRAID root and boot params updated)"
   return 0
 }
 

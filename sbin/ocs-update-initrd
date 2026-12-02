@@ -224,39 +224,101 @@ do_run_update_initrd_from_restored_os() {
       ;;
   esac
 
-  # Ensure MDRAID module compatibility for older kernels (e.g., Rocky Linux, RHEL) where non-zero padding triggers -EINVAL
+  # Ensure MDRAID module compatibility for older kernels (e.g., Rocky Linux, RHEL) where non-zero padding triggers -EINVAL,
+  # and prevent dracut hangs caused by stale resume parameters or selective rd.md.uuid array exclusions.
+  local has_mdraid="no"
   if [ -e /proc/mdstat ] && grep -qE "^md[0-9]+" /proc/mdstat 2>/dev/null; then
+    has_mdraid="yes"
+  elif [[ "$root_prt" =~ ^/dev/md[0-9]+ ]] || ( [ -f "$target_root/etc/fstab" ] && grep -qE "^/dev/md[0-9]+" "$target_root/etc/fstab" 2>/dev/null ); then
+    has_mdraid="yes"
+  fi
+
+  local add_noresume="no"
+  if [ -d "$target_root/boot/loader/entries" ] && grep -rq "resume=" "$target_root/boot/loader/entries" 2>/dev/null; then
+    add_noresume="yes"
+  fi
+  if [ -f "$target_root/etc/default/grub" ] && grep -q "resume=" "$target_root/etc/default/grub" 2>/dev/null; then
+    add_noresume="yes"
+  fi
+  if [ -f "$target_root/etc/fstab" ] && grep -qE "[[:space:]]swap[[:space:]]" "$target_root/etc/fstab" 2>/dev/null; then
+    add_noresume="yes"
+  fi
+
+  if [ "$has_mdraid" = "yes" -o "$add_noresume" = "yes" ]; then
     mkdir -p "$target_root/etc/modprobe.d" "$target_root/etc/cmdline.d"
-    if [ ! -f "$target_root/etc/modprobe.d/mdraid-compat.conf" ]; then
+    if [ "$has_mdraid" = "yes" ] && [ ! -f "$target_root/etc/modprobe.d/mdraid-compat.conf" ]; then
       echo "options md_mod check_new_feature=0" > "$target_root/etc/modprobe.d/mdraid-compat.conf"
     fi
-    if [ ! -f "$target_root/etc/cmdline.d/99-mdraid-compat.conf" ]; then
-      echo "md_mod.check_new_feature=0" > "$target_root/etc/cmdline.d/99-mdraid-compat.conf"
+
+    # Collect all active MD array UUIDs
+    local all_md_uuids=""
+    if [ "$has_mdraid" = "yes" ]; then
+      for amd in $(awk '/^md[0-9]+/ {print $1}' /proc/mdstat 2>/dev/null); do
+        local muuid=""
+        if type mdadm &>/dev/null; then
+          muuid="$(mdadm --detail --export "/dev/$amd" 2>/dev/null | awk -F= '$1=="MD_UUID"{print $2}')"
+        fi
+        [ -n "$muuid" ] && all_md_uuids="$all_md_uuids $muuid"
+      done
     fi
+
+    # In cmdline.d: add md_mod.check_new_feature=0, rd.auto=1, noresume, and rd.md.uuid for all arrays
+    local cmdline_extra=""
+    [ "$has_mdraid" = "yes" ] && cmdline_extra="md_mod.check_new_feature=0 rd.auto=1"
+    [ "$add_noresume" = "yes" ] && cmdline_extra="${cmdline_extra:+$cmdline_extra }noresume"
+    for muuid in $all_md_uuids; do
+      cmdline_extra="$cmdline_extra rd.md.uuid=$muuid"
+    done
+    [ -n "$cmdline_extra" ] && echo "$cmdline_extra" > "$target_root/etc/cmdline.d/99-mdraid-compat.conf"
+
     # Also update BLS entries in /boot/loader/entries/*.conf if they exist
     if [ -d "$target_root/boot/loader/entries" ]; then
       for entry_f in "$target_root/boot/loader/entries"/*.conf; do
         [ -f "$entry_f" ] || continue
-        if ! grep -q "md_mod.check_new_feature=0" "$entry_f"; then
+        if [ "$has_mdraid" = "yes" ] && ! grep -q "md_mod.check_new_feature=0" "$entry_f"; then
           sed -i -E '/^[[:space:]]*options[[:space:]]/ s/$/ md_mod.check_new_feature=0/' "$entry_f"
         fi
+        if [ "$add_noresume" = "yes" ] && ! grep -qE "(^|[[:space:]])noresume([[:space:]]|$)" "$entry_f"; then
+          sed -i -E '/^[[:space:]]*options[[:space:]]/ s/$/ noresume/' "$entry_f"
+        fi
+        if [ "$has_mdraid" = "yes" ] && ! grep -qE "(^|[[:space:]])rd\.auto=1([[:space:]]|$)" "$entry_f"; then
+          sed -i -E '/^[[:space:]]*options[[:space:]]/ s/$/ rd.auto=1/' "$entry_f"
+        fi
+        for muuid in $all_md_uuids; do
+          if ! grep -q "$muuid" "$entry_f"; then
+            sed -i -E "/^[[:space:]]*options[[:space:]]/ s/$/ rd.md.uuid=$muuid/" "$entry_f"
+          fi
+        done
       done
     fi
     if [ -f "$target_root/etc/default/grub" ]; then
-      if ! grep -q "md_mod.check_new_feature=0" "$target_root/etc/default/grub"; then
+      if [ "$has_mdraid" = "yes" ] && ! grep -q "md_mod.check_new_feature=0" "$target_root/etc/default/grub"; then
         sed -i -E '/^[[:space:]]*GRUB_CMDLINE_LINUX=/ s/"$/ md_mod.check_new_feature=0"/' "$target_root/etc/default/grub"
       fi
+      if [ "$add_noresume" = "yes" ] && ! grep -qE "(^|[[:space:]])noresume([[:space:]]|$)" "$target_root/etc/default/grub"; then
+        sed -i -E '/^[[:space:]]*GRUB_CMDLINE_LINUX=/ s/"$/ noresume"/' "$target_root/etc/default/grub"
+      fi
+      if [ "$has_mdraid" = "yes" ] && ! grep -qE "(^|[[:space:]])rd\.auto=1([[:space:]]|$)" "$target_root/etc/default/grub"; then
+        sed -i -E '/^[[:space:]]*GRUB_CMDLINE_LINUX=/ s/"$/ rd.auto=1"/' "$target_root/etc/default/grub"
+      fi
+      for muuid in $all_md_uuids; do
+        if ! grep -q "$muuid" "$target_root/etc/default/grub"; then
+          sed -i -E "/^[[:space:]]*GRUB_CMDLINE_LINUX=/ s/\"$/ rd.md.uuid=$muuid\"/" "$target_root/etc/default/grub"
+        fi
+      done
     fi
     # Ensure DEVICE line in mdadm.conf does not exclude nvme or other converted partitions
-    for mdconf in "$target_root/etc/mdadm.conf" "$target_root/etc/mdadm/mdadm.conf"; do
-      if [ -f "$mdconf" ]; then
-        if grep -qE "^[[:space:]]*DEVICE[[:space:]]" "$mdconf" 2>/dev/null; then
-          if ! grep -qE "partitions|nvme" "$mdconf" 2>/dev/null; then
-            sed -i -E 's/^[[:space:]]*DEVICE[[:space:]].*/DEVICE partitions/' "$mdconf"
+    if [ "$has_mdraid" = "yes" ]; then
+      for mdconf in "$target_root/etc/mdadm.conf" "$target_root/etc/mdadm/mdadm.conf"; do
+        if [ -f "$mdconf" ]; then
+          if grep -qE "^[[:space:]]*DEVICE[[:space:]]" "$mdconf" 2>/dev/null; then
+            if ! grep -qE "partitions|nvme" "$mdconf" 2>/dev/null; then
+              sed -i -E 's/^[[:space:]]*DEVICE[[:space:]].*/DEVICE partitions/' "$mdconf"
+            fi
           fi
         fi
-      fi
-    done
+      done
+    fi
   fi
 
   cat <<-SH_END > $mkinitrd_run_sh
