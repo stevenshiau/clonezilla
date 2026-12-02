@@ -9,13 +9,14 @@ DRBL_SCRIPT_PATH="${DRBL_SCRIPT_PATH:-/usr/share/drbl}"
 . /etc/drbl/drbl-ocs.conf
 . $DRBL_SCRIPT_PATH/sbin/ocs-functions
 
+proc_mdstat="${proc_mdstat:-/proc/mdstat}"
 target_devs="$(echo "$*" | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//')"
 
-if type mdadm &>/dev/null && [ -f /proc/mdstat ]; then
+if type mdadm &>/dev/null && [ -f "$proc_mdstat" ]; then
     echo "Shutting down the Software RAID (MDRAID) devices"
 
     # Parse /proc/mdstat to find ALL md devices (active or inactive)
-    ACTIVE_MDS=$(awk '/^md/ {print $1}' /proc/mdstat 2>/dev/null | sort -r)
+    ACTIVE_MDS=$(awk '/^md/ {print $1}' "$proc_mdstat" 2>/dev/null | sort -r)
 
     for md in $ACTIVE_MDS; do
         if [ -n "$target_devs" ]; then
@@ -55,4 +56,7 @@ if type mdadm &>/dev/null && [ -f /proc/mdstat ]; then
     done
     
     echo "Finished Shutting down the Software RAID (MDRAID) devices"
+    if [ -z "$target_devs" ]; then
+        rm -f "${OCS_MDRAID_STATE_DIR:-/var/lib/clonezilla}/ocs-mdraid-started" /var/lib/clonezilla/ocs-mdraid-started /tmp/ocs-mdraid-started 2>/dev/null
+    fi
 fi
