@@ -247,6 +247,16 @@ do_run_update_initrd_from_restored_os() {
         sed -i -E '/^[[:space:]]*GRUB_CMDLINE_LINUX=/ s/"$/ md_mod.check_new_feature=0"/' "$target_root/etc/default/grub"
       fi
     fi
+    # Ensure DEVICE line in mdadm.conf does not exclude nvme or other converted partitions
+    for mdconf in "$target_root/etc/mdadm.conf" "$target_root/etc/mdadm/mdadm.conf"; do
+      if [ -f "$mdconf" ]; then
+        if grep -qE "^[[:space:]]*DEVICE[[:space:]]" "$mdconf" 2>/dev/null; then
+          if ! grep -qE "partitions|nvme" "$mdconf" 2>/dev/null; then
+            sed -i -E 's/^[[:space:]]*DEVICE[[:space:]].*/DEVICE partitions/' "$mdconf"
+          fi
+        fi
+      fi
+    done
   fi
 
   cat <<-SH_END > $mkinitrd_run_sh

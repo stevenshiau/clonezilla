@@ -341,7 +341,13 @@ for ENV_FILE in "$IMG_DIR"/md*-config.env; do
         echo "  -> Array $MD_DEV_PATH is already active in /proc/mdstat. Skipping array recreation."
     else
         TARGET_MD_DEV="$MD_DEV_NAME"
-        if grep -qE "^${MD_DEV_NAME}[[:space:]]*:" /proc/mdstat 2>/dev/null || [ -e "$IMG_DIR/device_name_converted.info" ]; then
+        # Shadow target MD devices (e.g. md200, md201...) are ONLY needed when MD_DEV_NAME
+        # is actually occupied in /proc/mdstat by an active array on non-target disks (such as
+        # in a local on-the-fly disk-to-disk clone where the source arrays remain active).
+        # In a standard image restore (including when device names were converted, e.g. sda -> nvme0n1),
+        # MD_DEV_NAME is NOT in /proc/mdstat and MUST be restored directly under its original name
+        # to preserve MD_UUID, sanitize superblocks, and ensure bootability.
+        if grep -qE "^${MD_DEV_NAME}[[:space:]]*:" /proc/mdstat 2>/dev/null && ! is_array_active_on_target "$MD_DEV_NAME"; then
             # MD_DEV_NAME is occupied by source or we are in a device-converted d2d clone.
             # Allocate an unused shadow target MD minor (e.g. md200, md201...)
             free_num=200
@@ -524,6 +530,9 @@ for ENV_FILE in "$IMG_DIR"/md*-config.env; do
             sleep 2
         else
             echo "  -> Shadow target array $MD_DEV_PATH is active for d2d cloning. Keeping array running for data clone."
+            mdadm --readwrite "$MD_DEV_PATH" 2>/dev/null || true
+            udevadm settle
+            sleep 1
         fi
 
         # Record the source->target member mapping so that task_restoreparts

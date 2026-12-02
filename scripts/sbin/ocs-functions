@@ -11881,6 +11881,10 @@ task_restoreparts() {
           if [[ "$swp_tgt_dev" =~ ^md[0-9]+ ]] && type mdadm &>/dev/null; then
             mdadm --readwrite "/dev/$swp_tgt_dev" >/dev/null 2>&1 || true
           fi
+          if [ ! -b "/dev/$swp_tgt_dev" ] && [ -f "/sys/class/block/$swp_tgt_dev/dev" ]; then
+            local majmin="$(cat "/sys/class/block/$swp_tgt_dev/dev" 2>/dev/null)"
+            [ -n "$majmin" ] && mknod "/dev/$swp_tgt_dev" b "${majmin%:*}" "${majmin#*:}" 2>/dev/null || true
+          fi
           echo "Found the swap partition /dev/$swp_tgt_dev info in the image dir, create it by:" | tee --append $OCS_LOGFILE
           UUID=""
           LABEL=""
@@ -11891,6 +11895,8 @@ task_restoreparts() {
           [ -n "$LABEL" ] && label_opt="-L $LABEL"
           echo "mkswap $label_opt $uuid_opt /dev/$swp_tgt_dev" | tee --append $OCS_LOGFILE
           mkswap $label_opt $uuid_opt /dev/$swp_tgt_dev | tee --append $OCS_LOGFILE
+          udevadm settle 2>/dev/null || true
+          blockdev --rereadpt "/dev/$swp_tgt_dev" 2>/dev/null || true
           processed_swap_parts="$processed_swap_parts $swp_tgt_dev"
           echo $msg_delimiter_star_line | tee --append $OCS_LOGFILE
         fi
@@ -11927,6 +11933,10 @@ task_restoreparts() {
           if [[ "$swp_tgt_dev" =~ ^md[0-9]+ ]] && type mdadm &>/dev/null; then
             mdadm --readwrite "/dev/$swp_tgt_dev" >/dev/null 2>&1 || true
           fi
+          if [ ! -b "/dev/$swp_tgt_dev" ] && [ -f "/sys/class/block/$swp_tgt_dev/dev" ]; then
+            local majmin="$(cat "/sys/class/block/$swp_tgt_dev/dev" 2>/dev/null)"
+            [ -n "$majmin" ] && mknod "/dev/$swp_tgt_dev" b "${majmin%:*}" "${majmin#*:}" 2>/dev/null || true
+          fi
           echo "Found standalone swap device /dev/$swp_tgt_dev info in the image dir, create it by:" | tee --append $OCS_LOGFILE
           UUID=""
           LABEL=""
@@ -11937,6 +11947,8 @@ task_restoreparts() {
           [ -n "$LABEL" ] && label_opt="-L $LABEL"
           echo "mkswap $label_opt $uuid_opt /dev/$swp_tgt_dev" | tee --append $OCS_LOGFILE
           mkswap $label_opt $uuid_opt /dev/$swp_tgt_dev | tee --append $OCS_LOGFILE
+          udevadm settle 2>/dev/null || true
+          blockdev --rereadpt "/dev/$swp_tgt_dev" 2>/dev/null || true
           processed_swap_parts="$processed_swap_parts $swp_tgt_dev"
           echo $msg_delimiter_star_line | tee --append $OCS_LOGFILE
         fi

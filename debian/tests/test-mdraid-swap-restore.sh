@@ -16,9 +16,9 @@ MOCK_DEV="$TEST_DIR/dev"
 MOCK_DRBL="$TEST_DIR/drbl"
 mkdir -p "$MOCK_BIN" "$MOCK_PROC" "$MOCK_DEV" "$MOCK_DRBL/sbin"
 
-# Copy system drbl scripts and overlay repo ocs-functions
-if [ -d /usr/share/drbl/sbin ]; then
-  cp -a /usr/share/drbl/sbin/* "$MOCK_DRBL/sbin/" 2>/dev/null || true
+# Copy system drbl scripts, lang, and overlay repo ocs-functions
+if [ -d /usr/share/drbl ]; then
+  cp -a /usr/share/drbl/* "$MOCK_DRBL/" 2>/dev/null || true
 fi
 cp "$SCRIPT_DIR/scripts/sbin/ocs-functions" "$MOCK_DRBL/sbin/ocs-functions"
 
@@ -36,6 +36,12 @@ chmod +x "$MOCK_BIN/mkswap"
 cat <<EOF > "$MOCK_BIN/mdadm"
 #!/bin/bash
 echo "MDADM: \$*" >> "$ACTION_LOG"
+case "\$1" in
+  --create)
+    echo "CREATE-ARRAY: \$2 with \${@:3}" >> "$ACTION_LOG"
+    exit 0
+    ;;
+esac
 exit 0
 EOF
 chmod +x "$MOCK_BIN/mdadm"
@@ -46,6 +52,46 @@ cat <<'EOF' > "$MOCK_BIN/udevadm"
 exit 0
 EOF
 chmod +x "$MOCK_BIN/udevadm"
+
+# Mock ocs-mdraid-stop
+cat <<'EOF' > "$MOCK_BIN/ocs-mdraid-stop"
+#!/bin/bash
+exit 0
+EOF
+chmod +x "$MOCK_BIN/ocs-mdraid-stop"
+
+# Mock awk and grep for /proc/mdstat redirection
+cat <<EOF > "$MOCK_BIN/awk"
+#!/bin/bash
+args=()
+for a in "\$@"; do
+  if [ "\$a" = "/proc/mdstat" ]; then
+    args+=("$MOCK_PROC/mdstat")
+  elif [ "\$a" = "/proc/mounts" ]; then
+    args+=("$MOCK_PROC/mounts")
+  else
+    args+=("\$a")
+  fi
+done
+exec /usr/bin/awk "\${args[@]}"
+EOF
+chmod +x "$MOCK_BIN/awk"
+
+cat <<EOF > "$MOCK_BIN/grep"
+#!/bin/bash
+args=()
+for a in "\$@"; do
+  if [ "\$a" = "/proc/mdstat" ]; then
+    args+=("$MOCK_PROC/mdstat")
+  elif [ "\$a" = "/proc/mounts" ]; then
+    args+=("$MOCK_PROC/mounts")
+  else
+    args+=("\$a")
+  fi
+done
+exec /bin/grep "\${args[@]}"
+EOF
+chmod +x "$MOCK_BIN/grep"
 
 # Mock partclone
 for tool in partclone.vfat partclone.xfs partclone.ext4 partclone.dd; do
@@ -351,6 +397,52 @@ if ! grep -q "MKSWAP:.*-U $SWAP_UUID /dev/md126" "$ACTION_LOG"; then
   exit 1
 fi
 echo "PASS: Standalone scan successfully formatted /dev/md126 with UUID $SWAP_UUID when omitted from target_hd."
+
+# -----------------------------------------------------------------------------
+# TEST 5: Verify ocs-restore-mdraid-layout preserves original array names and UUIDs
+# when device_name_converted.info is present during image restore (empty /proc/mdstat)
+# -----------------------------------------------------------------------------
+echo "TEST 5: Testing ocs-restore-mdraid-layout array name & UUID preservation during image restore..."
+> "$ACTION_LOG"
+rm -f "$IMG_DIR/md_tgt_map.info"
+> "$MOCK_PROC/mdstat"
+
+(
+  export PATH="$MOCK_BIN:$PATH"
+  export DRBL_SCRIPT_PATH="$MOCK_DRBL"
+  "$SCRIPT_DIR/sbin/ocs-restore-mdraid-layout" -b "$IMG_DIR" nvme0n1 nvme0n2 md126 md127
+)
+
+# Ensure shadow mapping was NOT generated
+if [ -f "$IMG_DIR/md_tgt_map.info" ]; then
+  echo "FAIL: md_tgt_map.info should NOT be created during standard image restore!"
+  cat "$IMG_DIR/md_tgt_map.info"
+  exit 1
+fi
+
+# Ensure arrays were created under original names (md126, md127), not shadow devices (md200, md201)
+if ! grep -q "CREATE-ARRAY: /dev/md126" "$ACTION_LOG"; then
+  echo "FAIL: Expected mdadm --create on original device /dev/md126!"
+  exit 1
+fi
+
+if ! grep -q "CREATE-ARRAY: /dev/md127" "$ACTION_LOG"; then
+  echo "FAIL: Expected mdadm --create on original device /dev/md127!"
+  exit 1
+fi
+
+# Ensure MD_UUID was preserved
+if ! grep -q "CREATE-ARRAY: /dev/md126.*--uuid=c126-uuid-1111" "$ACTION_LOG"; then
+  echo "FAIL: Expected --uuid=c126-uuid-1111 on /dev/md126 creation!"
+  exit 1
+fi
+
+if ! grep -q "CREATE-ARRAY: /dev/md127.*--uuid=c127-uuid-2222" "$ACTION_LOG"; then
+  echo "FAIL: Expected --uuid=c127-uuid-2222 on /dev/md127 creation!"
+  exit 1
+fi
+
+echo "PASS: ocs-restore-mdraid-layout preserved original array names and UUIDs during converted image restore."
 
 echo "=== All MDRAID Swap Device Restoration Tests Passed Successfully! ==="
 exit 0
