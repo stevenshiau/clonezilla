@@ -245,7 +245,9 @@ echo "TEST 1: Testing standalone MDRAID swap recreation with UUID preservation..
   check_mbr_gpt_partition_table() { return 0; }
   countdown_or_confirm_before_restore() { return 0; }
   is_partclone_support_fs() { return 0; }
-  clean_filesystem_header_in_dev() { :; }
+  clean_filesystem_header_in_dev() {
+    echo "WIPE-HEADER: $*" >> "$ACTION_LOG"
+  }
   do_unicast_stdin_restore() { return 0; }
   blockdev() { return 0; }
 
@@ -256,6 +258,15 @@ echo "TEST 1: Testing standalone MDRAID swap recreation with UUID preservation..
 
   task_restoreparts "$target_dir" "$target_parts"
 )
+
+# Verify clean_filesystem_header_in_dev was called for /dev/md126
+if ! grep -q "WIPE-HEADER: /dev/md126" "$ACTION_LOG"; then
+  echo "FAIL: Expected clean_filesystem_header_in_dev on /dev/md126 before mkswap!"
+  echo "Action log:"
+  cat "$ACTION_LOG"
+  exit 1
+fi
+echo "PASS: clean_filesystem_header_in_dev wiped stale signatures on /dev/md126 before mkswap."
 
 # Verify mkswap was called for /dev/md126 with the exact UUID
 if ! grep -q "MKSWAP:.*-U $SWAP_UUID /dev/md126" "$ACTION_LOG"; then
