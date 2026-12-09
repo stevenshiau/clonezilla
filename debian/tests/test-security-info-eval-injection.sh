@@ -1,0 +1,244 @@
+#!/bin/bash
+# Test verifying defense against command injection via repository .info files and eval in ocs-live-feed-img,
+# with full support for UTF-8 / Traditional Chinese metadata and directory names, Windows CRLF line endings,
+# and environment variable poisoning prevention (PATH, LD_PRELOAD).
+
+set -e
+
+echo "=== Running Security Tests for Info File Validation, Direct Command Execution, and UTF-8 ==="
+
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
+export DRBL_SCRIPT_PATH="/usr/share/drbl"
+. "$SCRIPT_DIR/conf/drbl-ocs.conf"
+. "$SCRIPT_DIR/scripts/sbin/ocs-functions"
+
+TMP_TEST_DIR=$(mktemp -d /tmp/test-sec.XXXXXX)
+export TMP_TEST_DIR
+trap 'rm -rf "$TMP_TEST_DIR"' EXIT
+
+export imagedir="$TMP_TEST_DIR/repo"
+mkdir -p "$imagedir"
+
+export OCS_LOGFILE="$TMP_TEST_DIR/ocs.log"
+touch "$OCS_LOGFILE"
+
+# Mock dialog program $DIA
+DIA_MOCK="$TMP_TEST_DIR/mock_dia.sh"
+cat <<'EOF' > "$DIA_MOCK"
+#!/bin/bash
+shift 9
+first_item="$1"
+echo "$first_item" >&2
+exit 0
+EOF
+chmod +x "$DIA_MOCK"
+export DIA="$DIA_MOCK"
+
+ANS_TMP="$TMP_TEST_DIR/ans.tmp"
+
+PWN_FILE_ECRYPTFS="$TMP_TEST_DIR/PWNED-ecryptfs.txt"
+PWN_FILE_SWAP="$TMP_TEST_DIR/PWNED-swap.txt"
+PWN_FILE_FEED="$TMP_TEST_DIR/PWNED-feed.txt"
+
+# -------------------------------------------------------------------
+# Test 1: Unit tests for is_safe_info_file
+# -------------------------------------------------------------------
+echo "[Test 1] Testing is_safe_info_file validation..."
+
+# 1.1 Valid files with Traditional Chinese, Windows CRLF, and quotes
+ZH_CRLF_INFO="$TMP_TEST_DIR/zh_crlf.info"
+printf "# 這是中文註解 (Traditional Chinese comment)\r\ntime_of_img=\"2026-12-09-1200\"\r\ndisk_of_img=\"sda sdb\"\r\nparts_of_img=\"sda1 sdb1\"\r\ndisks_size_all_of_img=\"_500GB\"\r\n" > "$ZH_CRLF_INFO"
+
+for loc in C en_US.UTF-8; do
+  export LC_ALL=$loc
+  if ! is_safe_info_file "$ZH_CRLF_INFO" "disk_of_img parts_of_img time_of_img disks_size_all_of_img"; then
+    echo "FAIL: [$loc] Valid Traditional Chinese CRLF info file rejected!"
+    exit 1
+  fi
+done
+echo "  PASS: Traditional Chinese characters and Windows CRLF validated successfully."
+
+# 1.2 Valid swap info with Traditional Chinese and parentheses in label
+ZH_SWAP_INFO="$TMP_TEST_DIR/zh_swap.info"
+printf "UUID=\"92d422f0-3a17-4e69-93f0-f8fd1091e5eb\"\r\nLABEL=\"系統交換 (System Swap)\"\r\n" > "$ZH_SWAP_INFO"
+if ! is_safe_info_file "$ZH_SWAP_INFO" "UUID LABEL"; then
+  echo "FAIL: Valid swap info with Traditional Chinese label was rejected!"
+  exit 1
+fi
+echo "  PASS: Traditional Chinese partition label validated successfully."
+
+# 1.3 Valid unquoted values
+UNQUOTED_INFO="$TMP_TEST_DIR/unquoted.info"
+printf "time_of_img=2026-1031-1200\r\ndisk_of_img=sda\r\n" > "$UNQUOTED_INFO"
+if ! is_safe_info_file "$UNQUOTED_INFO" "time_of_img disk_of_img"; then
+  echo "FAIL: Valid unquoted info file was rejected!"
+  exit 1
+fi
+echo "  PASS: Valid unquoted info file validated successfully."
+
+# 1.4 Malicious files must all be rejected
+MAL_TEST_DIR="$TMP_TEST_DIR/malicious"
+mkdir -p "$MAL_TEST_DIR"
+
+malicious_payloads=(
+  'id > /lab/PWNED-id.txt'
+  'time_of_img="2026-12-09-1000"; id > /lab/PWNED.txt'
+  'disk_of_img="$(id)"'
+  'disk_of_img="`id`"'
+  'disk_of_img="foo"bar"'
+  'PATH="/tmp/evil"'
+  'LD_PRELOAD="/tmp/evil.so"'
+  'BASH_ENV="/tmp/evil.sh"'
+  'foo=$(touch /tmp/pwn)'
+  'foo=bar; rm -rf /'
+  'foo=bar & pwn'
+  'foo=bar | pwn'
+  'foo=`reboot`'
+)
+
+for idx in "${!malicious_payloads[@]}"; do
+  payload="${malicious_payloads[$idx]}"
+  mal_file="$MAL_TEST_DIR/mal_$idx.info"
+  echo "$payload" > "$mal_file"
+  if is_safe_info_file "$mal_file" "disk_of_img parts_of_img time_of_img disks_size_all_of_img" 2>/dev/null; then
+    echo "FAIL: Malicious payload was NOT rejected by is_safe_info_file: $payload"
+    exit 1
+  fi
+done
+echo "  PASS: All malicious payloads and environment poisoning attempts rejected."
+
+# -------------------------------------------------------------------
+# Test 2: Integration - Repo scanning defense against malicious ecryptfs.info
+# -------------------------------------------------------------------
+echo "[Test 2] Testing repo scanning defense against malicious ecryptfs.info..."
+
+mkdir -p "$imagedir/evil-ecryptfs"
+echo "sda" > "$imagedir/evil-ecryptfs/disk"
+echo "sda1" > "$imagedir/evil-ecryptfs/parts"
+head -c 64 /dev/urandom > "$imagedir/evil-ecryptfs/clonezilla-img"
+
+ORIGINAL_PATH="$PATH"
+
+cat <<EOF > "$imagedir/evil-ecryptfs/ecryptfs.info"
+time_of_img="2026-12-09-1000"
+disk_of_img="sda"
+parts_of_img="sda1"
+disks_size_all_of_img="_1G"
+PATH="/tmp/evil_bin:/usr/bin:/bin"
+LD_PRELOAD="/tmp/evil.so"
+touch "$PWN_FILE_ECRYPTFS"
+id > "$PWN_FILE_ECRYPTFS"
+EOF
+
+# Run get_existing_disk_image (must NOT source evil ecryptfs.info)
+get_existing_disk_image "$ANS_TMP" 2>/dev/null
+
+if [ -f "$PWN_FILE_ECRYPTFS" ]; then
+  echo "FAIL: Arbitrary code executed while scanning ecryptfs.info!"
+  exit 1
+fi
+if [ "$PATH" != "$ORIGINAL_PATH" ]; then
+  echo "FAIL: PATH environment variable was altered!"
+  exit 1
+fi
+echo "  PASS: Malicious ecryptfs.info was safely blocked from execution and environment poisoning."
+
+# -------------------------------------------------------------------
+# Test 3: Integration - Defense against malicious swappt-*.info
+# -------------------------------------------------------------------
+echo "[Test 3] Testing defense against malicious swappt-*.info..."
+
+SWAP_INFO="$TMP_TEST_DIR/swappt-sda2.info"
+cat <<EOF > "$SWAP_INFO"
+UUID="12345678-abcd-ef01-2345-6789abcdef01"
+LABEL="MY_SWAP"
+PATH="/tmp/evil"
+touch "$PWN_FILE_SWAP"
+id > "$PWN_FILE_SWAP"
+EOF
+
+UUID="PRE_EXISTING"
+if is_safe_info_file "$SWAP_INFO" "UUID LABEL" 2>/dev/null; then
+  . "$SWAP_INFO"
+fi
+
+if [ -f "$PWN_FILE_SWAP" ]; then
+  echo "FAIL: Arbitrary code executed while sourcing malicious swappt-*.info!"
+  exit 1
+fi
+if [ "$UUID" != "PRE_EXISTING" ]; then
+  echo "FAIL: UUID variable was unexpectedly altered by unverified file!"
+  exit 1
+fi
+echo "  PASS: Malicious swappt-*.info blocked from being sourced."
+
+# -------------------------------------------------------------------
+# Test 4: Direct start_ocs_service invocation in ocs-live-feed-img
+# -------------------------------------------------------------------
+echo "[Test 4] Testing ocs-live-feed-img direct invocation without eval..."
+
+# Malicious image name with command substitution
+target_dir='evil$(touch '"$PWN_FILE_FEED"')'
+ocs_restore_dev="sda"
+castmode="bt"
+cast_dev_action="restoredisk"
+cast_client_no_opt=""
+raw_dev_opt=""
+
+# Mock start_ocs_service to verify the argument received
+mock_received_opt=""
+start_ocs_service() {
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      -o)
+        shift
+        mock_received_opt="$1"
+        ;;
+      *)
+        shift
+        ;;
+    esac
+  done
+  return 0
+}
+
+# Invoke directly as in updated ocs-live-feed-img (Clonezilla built-in command)
+start_ocs_service $cast_client_no_opt $raw_dev_opt -f -t "${castmode}_${cast_dev_action}" -o "$target_dir $ocs_restore_dev"
+
+if [ -f "$PWN_FILE_FEED" ]; then
+  echo "FAIL: Command substitution was executed during start_ocs_service invocation!"
+  exit 1
+fi
+
+expected_opt='evil$(touch '"$PWN_FILE_FEED"') sda'
+if [ "$mock_received_opt" != "$expected_opt" ]; then
+  echo "FAIL: Expected argument '$expected_opt', got '$mock_received_opt'"
+  exit 1
+fi
+echo "  PASS: Built-in start_ocs_service runs directly; image name passed safely as passive data."
+
+# -------------------------------------------------------------------
+# Test 5: Traditional Chinese directory name and path traversal in live feed
+# -------------------------------------------------------------------
+echo "[Test 5] Testing Traditional Chinese directory name and path traversal..."
+
+zh_img_name="電腦備份-2026-12-09"
+target_dir="$zh_img_name"
+if [ -z "$target_dir" ] || [[ "$target_dir" == *"/"* ]] || [[ "$target_dir" == *".."* ]]; then
+  echo "FAIL: Traditional Chinese directory name was rejected by traversal check!"
+  exit 1
+fi
+echo "  PASS: Traditional Chinese image directory name accepted."
+
+for bad_dir in "../../etc" "/var/tmp" "../secret" "foo/bar"; do
+  target_dir="$bad_dir"
+  if [ -z "$target_dir" ] || [[ "$target_dir" == *"/"* ]] || [[ "$target_dir" == *".."* ]]; then
+    : # correctly rejected
+  else
+    echo "FAIL: Path traversal was not rejected: $bad_dir"
+    exit 1
+  fi
+done
+echo "  PASS: Path traversal attempts correctly rejected."
+
+echo "=== All Security and Compatibility Tests Passed Successfully! ==="

@@ -1219,6 +1219,87 @@ trigger_dd_status_report() {
   done
 }
 #
+is_safe_info_file() {
+  # Function to check whether an info file is safe to source.
+  # Usage: is_safe_info_file <file> [allowed_keys_space_separated]
+  # Supports Windows CRLF (\r\n) line endings, UTF-8 / Traditional Chinese characters,
+  # and prevents environment variable poisoning (e.g. PATH, LD_PRELOAD).
+  local info_f="$1"
+  local allowed_keys="$2"
+  [ -f "$info_f" ] || return 1
+
+  local line key val
+  local dangerous_keys='^(PATH|IFS|ENV|BASH_ENV|SHELLOPTS|BASHOPTS|CDPATH|GLOBIGNORE|PROMPT_COMMAND|LD_.*|PYTHON.*|PERL.*)$'
+  local quoted_unsafe='[\$`\\]'
+  local unquoted_safe='^[-a-zA-Z0-9_.:/%+]*$'
+
+  while IFS= read -r line || [ -n "$line" ]; do
+    line="${line%$'\r'}"
+    [[ "$line" =~ ^[[:space:]]*# ]] && continue
+    [[ "$line" =~ ^[[:space:]]*$ ]] && continue
+
+    if ! [[ "$line" =~ ^[[:space:]]*([a-zA-Z_][a-zA-Z0-9_]*)[[:space:]]*=[[:space:]]*(.*)[[:space:]]*$ ]]; then
+      [ "$BOOTUP" = "color" ] && $SETCOLOR_WARNING
+      echo "Security warning: Suspicious non-assignment line in $info_f: '$line'" >&2
+      [ "$BOOTUP" = "color" ] && $SETCOLOR_NORMAL
+      return 1
+    fi
+    key="${BASH_REMATCH[1]}"
+    val="${BASH_REMATCH[2]}"
+
+    if [[ "$key" =~ $dangerous_keys ]]; then
+      [ "$BOOTUP" = "color" ] && $SETCOLOR_WARNING
+      echo "Security warning: Dangerous variable name '$key' in $info_f" >&2
+      [ "$BOOTUP" = "color" ] && $SETCOLOR_NORMAL
+      return 1
+    fi
+
+    if [ -n "$allowed_keys" ]; then
+      local key_ok="no"
+      for ak in $allowed_keys; do
+        if [ "$key" = "$ak" ]; then
+          key_ok="yes"
+          break
+        fi
+      done
+      if [ "$key_ok" = "no" ]; then
+        [ "$BOOTUP" = "color" ] && $SETCOLOR_WARNING
+        echo "Security warning: Unexpected key '$key' in $info_f (allowed: $allowed_keys)" >&2
+        [ "$BOOTUP" = "color" ] && $SETCOLOR_NORMAL
+        return 1
+      fi
+    fi
+
+    if [[ "$val" == \"*\" && "$val" == *\" ]]; then
+      val="${val#\"}"
+      val="${val%\"}"
+      if [[ "$val" == *\"* ]] || [[ "$val" =~ $quoted_unsafe ]]; then
+        [ "$BOOTUP" = "color" ] && $SETCOLOR_WARNING
+        echo "Security warning: Disallowed characters in double-quoted value for key $key in $info_f" >&2
+        [ "$BOOTUP" = "color" ] && $SETCOLOR_NORMAL
+        return 1
+      fi
+    elif [[ "$val" == \'*\' && "$val" == *\' ]]; then
+      val="${val#\'}"
+      val="${val%\'}"
+      if [[ "$val" == *\'* ]]; then
+        [ "$BOOTUP" = "color" ] && $SETCOLOR_WARNING
+        echo "Security warning: Disallowed characters in single-quoted value for key $key in $info_f" >&2
+        [ "$BOOTUP" = "color" ] && $SETCOLOR_NORMAL
+        return 1
+      fi
+    else
+      if ! [[ "$val" =~ $unquoted_safe ]]; then
+        [ "$BOOTUP" = "color" ] && $SETCOLOR_WARNING
+        echo "Security warning: Disallowed characters in unquoted value for key $key in $info_f: '$val'" >&2
+        [ "$BOOTUP" = "color" ] && $SETCOLOR_NORMAL
+        return 1
+      fi
+    fi
+  done < "$info_f"
+  return 0
+} # end of is_safe_info_file
+#
 output_swap_partition_uuid_label() {
   local swap_dev="$1"
   local output_swap_info="$2"
@@ -1240,7 +1321,9 @@ output_swap_partition_uuid_label() {
     LC_ALL=C blkid -c /dev/null $swap_dev | grep -o -E '\<LABEL="[^[:space:]]*"($|[[:space:]]+)' >> $blkinfo
     UUID=""
     LABEL=""
-    . $blkinfo
+    if is_safe_info_file "$blkinfo" "UUID LABEL"; then
+      . $blkinfo
+    fi
     [ -z "$UUID" -a -z "$LABEL" ] && echo "Warning! UUID and LABLE of swap dev $swap_dev are nothing!"
     echo "UUID=\"$UUID\"" > $output_swap_info
     echo "LABEL=\"$LABEL\"" >> $output_swap_info
@@ -5672,12 +5755,22 @@ get_existing_disk_image() {
      file="${file_path##*/}"
      if is_ecryptfs_img "$file_path"; then
        # Encrypted image
-       . "$file_path/ecryptfs.info"
+       time_of_img=""
+       disk_of_img=""
+       disks_size_all_of_img=""
+       if is_safe_info_file "$file_path/ecryptfs.info" "disk_of_img parts_of_img time_of_img disks_size_all_of_img"; then
+         . "$file_path/ecryptfs.info"
+       fi
        fileinfo="${time_of_img}-enc_${disk_of_img// /_}"
        disks_size_all="$disks_size_all_of_img"
      elif is_gocryptfs_img "$file_path"; then
        mnt_src="$(get_gocryptfs_info_path "$file_path/")"
-       . "$mnt_src/gocryptfs.info"
+       time_of_img=""
+       disk_of_img=""
+       disks_size_all_of_img=""
+       if is_safe_info_file "$mnt_src/gocryptfs.info" "disk_of_img parts_of_img time_of_img disks_size_all_of_img"; then
+         . "$mnt_src/gocryptfs.info"
+       fi
        fileinfo="${time_of_img}-enc_${disk_of_img// /_}"
        disks_size_all="$disks_size_all_of_img"
      else
@@ -5795,7 +5888,12 @@ get_existing_parts_image() {
      esac
      file="${file_path##*/}"
      if is_ecryptfs_img "$file_path"; then
-       . "$file_path/ecryptfs.info"
+       time_of_img=""
+       parts_of_img=""
+       disk_of_img=""
+       if is_safe_info_file "$file_path/ecryptfs.info" "disk_of_img parts_of_img time_of_img disks_size_all_of_img"; then
+         . "$file_path/ecryptfs.info"
+       fi
        fileinfo="${time_of_img}-enc"
        if [ -f "$file_path/parts" ]; then 
          fileinfo="${fileinfo}_${parts_of_img// /_}"
@@ -5804,7 +5902,12 @@ get_existing_parts_image() {
        fi
      elif is_gocryptfs_img "$file_path"; then
        mnt_src="$(get_gocryptfs_info_path "$file_path/")"
-       . "$mnt_src/gocryptfs.info"
+       time_of_img=""
+       parts_of_img=""
+       disk_of_img=""
+       if is_safe_info_file "$mnt_src/gocryptfs.info" "disk_of_img parts_of_img time_of_img disks_size_all_of_img"; then
+         . "$mnt_src/gocryptfs.info"
+       fi
        fileinfo="${time_of_img}-enc"
        if [ -f "$file_path/parts" ]; then 
          fileinfo="${fileinfo}_${parts_of_img// /_}"
@@ -6915,7 +7018,7 @@ do_unicast_stdin_restore() {
   elif [ -n "$pt_swap" ]; then
     # If the partition is swap, which only UUID/label was saved in the image.
     fn="$(to_ocs_dev_img_name $part)"
-    if [ -e "$target_d/swappt-${fn}.info" ]; then
+    if [ -e "$target_d/swappt-${fn}.info" ] && is_safe_info_file "$target_d/swappt-${fn}.info" "UUID LABEL"; then
       echo $msg_delimiter_star_line
       echo "Found the swap partition $part info, create it by:"
       UUID=""
@@ -6923,9 +7026,8 @@ do_unicast_stdin_restore() {
       . "$target_d/swappt-${fn}.info"
       [ -n "$UUID" ] && uuid_opt="-U $UUID"
       [ -n "$LABEL" ] && label_opt="-L $LABEL"
-      mkswap_cmd="mkswap $label_opt $uuid_opt $part"
-      echo $mkswap_cmd
-      eval $mkswap_cmd
+      echo "mkswap $label_opt $uuid_opt $part"
+      mkswap $label_opt $uuid_opt "$part"
       echo $msg_delimiter_star_line
     else
       [ "$BOOTUP" = "color" ] && $SETCOLOR_FAILURE
@@ -8312,7 +8414,7 @@ restore_logv() {
          # read LABEL, UUID info for $partition if swappt-$(to_filename ${fn}).info exists
          uuid_opt=""
          label_opt=""
-         if [ -e "$target_dir_fullpath/swappt-$(to_filename ${fn}).info" ]; then
+         if [ -e "$target_dir_fullpath/swappt-$(to_filename ${fn}).info" ] && is_safe_info_file "$target_dir_fullpath/swappt-$(to_filename ${fn}).info" "UUID LABEL"; then
            UUID=""
            LABEL=""
            . "$target_dir_fullpath/swappt-$(to_filename ${fn}).info"
@@ -11351,7 +11453,7 @@ task_restoreparts() {
   # If image is already converted in task_restoredisk, the device name in the new image dir is converted.
   # Hence we have to separate them.
   if [ "$create_temp_img_flag" = "done" ]; then
-    if [ -e "$ocsroot/$target_dir/device_name_converted.info" ]; then
+    if [ -e "$ocsroot/$target_dir/device_name_converted.info" ] && is_safe_info_file "$ocsroot/$target_dir/device_name_converted.info" "orig_dev new_dev orig_dev_list new_dev_list"; then
       # File device_name_converted.info exists, it means the image was converted.
       . "$ocsroot/$target_dir/device_name_converted.info" # Obtain new_dev & orig_dev, orig_dev_list, new_dev_list
       for jpart in `get_parts_list_from_img "$ocsroot/$target_dir"`; do
@@ -11831,7 +11933,7 @@ task_restoreparts() {
 	  # read LABEL, UUID info for $partition if swappt-$(to_filename $partition).info exists
           uuid_opt=""
           label_opt=""
-	  if [ -e "$target_dir_fullpath/swappt-$(to_filename $partition).info" ]; then
+	  if [ -e "$target_dir_fullpath/swappt-$(to_filename $partition).info" ] && is_safe_info_file "$target_dir_fullpath/swappt-$(to_filename $partition).info" "UUID LABEL"; then
             UUID=""
             LABEL=""
 	    . "$target_dir_fullpath/swappt-$(to_filename $partition).info"
@@ -11855,7 +11957,7 @@ task_restoreparts() {
 	  # read LABEL, UUID info for $partition if swappt-$(to_filename $partition).info exists
           uuid_opt=""
           label_opt=""
-	  if [ -e "$target_dir_fullpath/swappt-$(to_filename $partition).info" ]; then
+	  if [ -e "$target_dir_fullpath/swappt-$(to_filename $partition).info" ] && is_safe_info_file "$target_dir_fullpath/swappt-$(to_filename $partition).info" "UUID LABEL"; then
             UUID=""
             LABEL=""
 	    . "$target_dir_fullpath/swappt-$(to_filename $partition).info"
@@ -11875,7 +11977,7 @@ task_restoreparts() {
         echo "Unknown partition table format from the file $target_dir_fullpath/$(to_filename ${ihd})-pt.parted or no such file." | tee --append ${OCS_LOGFILE}
         [ "$BOOTUP" = "color" ] && $SETCOLOR_NORMAL
         # Check if this "unknown" disk is actually a standalone swap partition (e.g. md127)
-        if [ -e "$target_dir_fullpath/swappt-$(to_filename ${ihd}).info" ]; then
+        if [ -e "$target_dir_fullpath/swappt-$(to_filename ${ihd}).info" ] && is_safe_info_file "$target_dir_fullpath/swappt-$(to_filename ${ihd}).info" "UUID LABEL"; then
           local swp_tgt_dev="$ihd"
           if [ -e "$target_dir_fullpath/md_tgt_map.info" ]; then
             local mapped_swp="$(awk -v m="$ihd" '$1==m {print $2}' "$target_dir_fullpath/md_tgt_map.info")"
@@ -11945,7 +12047,9 @@ task_restoreparts() {
           echo "Found standalone swap device /dev/$swp_tgt_dev info in the image dir, create it by:" | tee --append $OCS_LOGFILE
           UUID=""
           LABEL=""
-          . "$swp_info"
+          if is_safe_info_file "$swp_info" "UUID LABEL"; then
+            . "$swp_info"
+          fi
           uuid_opt=""
           label_opt=""
           [ -n "$UUID" ] && uuid_opt="-U $UUID"
@@ -15838,11 +15942,17 @@ get_parts_list_from_img() {
   fi
   p_lst=""
   if is_ecryptfs_img $img_path; then
-    . $img_path/ecryptfs.info
+    parts_of_img=""
+    if is_safe_info_file "$img_path/ecryptfs.info" "disk_of_img parts_of_img time_of_img disks_size_all_of_img"; then
+      . $img_path/ecryptfs.info
+    fi
     p_lst="$parts_of_img"
   elif is_gocryptfs_img $img_path; then
     mnt_src="$(get_gocryptfs_info_path $img_path/)"
-    . "$mnt_src/gocryptfs.info"
+    parts_of_img=""
+    if is_safe_info_file "$mnt_src/gocryptfs.info" "disk_of_img parts_of_img time_of_img disks_size_all_of_img"; then
+      . "$mnt_src/gocryptfs.info"
+    fi
     p_lst="$parts_of_img"
   else
     p_lst="$(LC_ALL=C cat $img_path/parts)"
@@ -15860,11 +15970,17 @@ get_disk_list_from_img() {
   fi
   d_lst=""
   if is_ecryptfs_img $img_path; then
-    . $img_path/ecryptfs.info
+    disk_of_img=""
+    if is_safe_info_file "$img_path/ecryptfs.info" "disk_of_img parts_of_img time_of_img disks_size_all_of_img"; then
+      . $img_path/ecryptfs.info
+    fi
     d_lst="$disk_of_img"
   elif is_gocryptfs_img $img_path; then
     mnt_src="$(get_gocryptfs_info_path $img_path/)"
-    . "$mnt_src/gocryptfs.info"
+    disk_of_img=""
+    if is_safe_info_file "$mnt_src/gocryptfs.info" "disk_of_img parts_of_img time_of_img disks_size_all_of_img"; then
+      . "$mnt_src/gocryptfs.info"
+    fi
     d_lst="$disk_of_img"
   else
     d_lst="$(LC_ALL=C cat $img_path/disk)"
@@ -15882,11 +15998,17 @@ get_img_created_time() {
   fi
   img_tm=""
   if is_ecryptfs_img "$img_path"; then
-    . "$img_path/ecryptfs.info"
+    time_of_img=""
+    if is_safe_info_file "$img_path/ecryptfs.info" "disk_of_img parts_of_img time_of_img disks_size_all_of_img"; then
+      . "$img_path/ecryptfs.info"
+    fi
     img_tm="$time_of_img"
   elif is_gocryptfs_img "$img_path"; then
     mnt_src="$(get_gocryptfs_info_path "$img_path/")"
-    . "$mnt_src/gocryptfs.info"
+    time_of_img=""
+    if is_safe_info_file "$mnt_src/gocryptfs.info" "disk_of_img parts_of_img time_of_img disks_size_all_of_img"; then
+      . "$mnt_src/gocryptfs.info"
+    fi
     img_tm="$time_of_img"
   else
     # First we find the tag in the file "clonezilla-img". Suppress all the space because it might be used in dialog prompt.
@@ -18166,7 +18288,7 @@ onthefly_receive_partition_or_lv_in_client() {
           # read LABEL, UUID info for $partition if swappt-${fn}.info exists
           uuid_opt=""
           label_opt=""
-          if [ -e "$hd_tgt_tmp/swappt-${fn}.info" ]; then
+          if [ -e "$hd_tgt_tmp/swappt-${fn}.info" ] && is_safe_info_file "$hd_tgt_tmp/swappt-${fn}.info" "UUID LABEL"; then
             UUID=""
             LABEL=""
             . "$hd_tgt_tmp/swappt-${fn}.info"
