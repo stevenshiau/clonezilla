@@ -4940,6 +4940,35 @@ check_input_target_image() {
     fi
     exit 1
   fi
+  # Verify info file safety if it is an encrypted image
+  if is_ecryptfs_img "$tgt_dir"; then
+    if ! is_safe_info_file "$tgt_dir/ecryptfs.info" "disk_of_img parts_of_img time_of_img disks_size_all_of_img"; then
+      [ "$BOOTUP" = "color" ] && $SETCOLOR_FAILURE
+      echo "Corrupted or unsafe image metadata found in $tgt_dir/ecryptfs.info!" | tee --append ${OCS_LOGFILE}
+      [ "$BOOTUP" = "color" ] && $SETCOLOR_NORMAL
+      echo "$msg_program_stop!!!" | tee --append ${OCS_LOGFILE}
+      [ "$save_restore_error_log" = "yes" ] && copy_error_log
+      if [ "$ocs_batch_mode" != "on" ]; then
+        echo -n "$msg_press_enter_to_continue..."
+        read
+      fi
+      exit 1
+    fi
+  elif is_gocryptfs_img "$tgt_dir"; then
+    local mnt_src="$(get_gocryptfs_info_path "$tgt_dir/")"
+    if ! is_safe_info_file "$mnt_src/gocryptfs.info" "disk_of_img parts_of_img time_of_img disks_size_all_of_img"; then
+      [ "$BOOTUP" = "color" ] && $SETCOLOR_FAILURE
+      echo "Corrupted or unsafe image metadata found in $mnt_src/gocryptfs.info!" | tee --append ${OCS_LOGFILE}
+      [ "$BOOTUP" = "color" ] && $SETCOLOR_NORMAL
+      echo "$msg_program_stop!!!" | tee --append ${OCS_LOGFILE}
+      [ "$save_restore_error_log" = "yes" ] && copy_error_log
+      if [ "$ocs_batch_mode" != "on" ]; then
+        echo -n "$msg_press_enter_to_continue..."
+        read
+      fi
+      exit 1
+    fi
+  fi
 } # end of check_input_target_image
 #
 get_input_image_name() {
@@ -5755,22 +5784,26 @@ get_existing_disk_image() {
      file="${file_path##*/}"
      if is_ecryptfs_img "$file_path"; then
        # Encrypted image
+       if ! is_safe_info_file "$file_path/ecryptfs.info" "disk_of_img parts_of_img time_of_img disks_size_all_of_img"; then
+         # Skip corrupted or unsafe encrypted image
+         continue
+       fi
        time_of_img=""
        disk_of_img=""
        disks_size_all_of_img=""
-       if is_safe_info_file "$file_path/ecryptfs.info" "disk_of_img parts_of_img time_of_img disks_size_all_of_img"; then
-         . "$file_path/ecryptfs.info"
-       fi
+       . "$file_path/ecryptfs.info"
        fileinfo="${time_of_img}-enc_${disk_of_img// /_}"
        disks_size_all="$disks_size_all_of_img"
      elif is_gocryptfs_img "$file_path"; then
        mnt_src="$(get_gocryptfs_info_path "$file_path/")"
+       if ! is_safe_info_file "$mnt_src/gocryptfs.info" "disk_of_img parts_of_img time_of_img disks_size_all_of_img"; then
+         # Skip corrupted or unsafe encrypted image
+         continue
+       fi
        time_of_img=""
        disk_of_img=""
        disks_size_all_of_img=""
-       if is_safe_info_file "$mnt_src/gocryptfs.info" "disk_of_img parts_of_img time_of_img disks_size_all_of_img"; then
-         . "$mnt_src/gocryptfs.info"
-       fi
+       . "$mnt_src/gocryptfs.info"
        fileinfo="${time_of_img}-enc_${disk_of_img// /_}"
        disks_size_all="$disks_size_all_of_img"
      else
@@ -5810,8 +5843,9 @@ get_existing_disk_image() {
          --title "$msg_nchc_clonezilla | $msg_mode: $ocs_mode_prompt" \
          --menu "$list_des:" 0 $rest_dia_width \
          $height $filelist 2> $TMP
+       dia_rc="$?"
        tgt_file="$(cat $TMP)"
-       if [ -z "$tgt_file" ]; then
+       if [ "$dia_rc" -ne 0 ] || [ -z "$tgt_file" ]; then
          $DIA --backtitle "$msg_nchc_free_software_labs" --title "$msg_nchc_clonezilla | $msg_mode: $ocs_mode_prompt" \
         --yesno "$msg_you_must_input_filename! $msg_do_u_want_to_do_it_again" 0 0
          ans_="$?"
@@ -5888,12 +5922,14 @@ get_existing_parts_image() {
      esac
      file="${file_path##*/}"
      if is_ecryptfs_img "$file_path"; then
+       if ! is_safe_info_file "$file_path/ecryptfs.info" "disk_of_img parts_of_img time_of_img disks_size_all_of_img"; then
+         # Skip corrupted or unsafe encrypted image
+         continue
+       fi
        time_of_img=""
        parts_of_img=""
        disk_of_img=""
-       if is_safe_info_file "$file_path/ecryptfs.info" "disk_of_img parts_of_img time_of_img disks_size_all_of_img"; then
-         . "$file_path/ecryptfs.info"
-       fi
+       . "$file_path/ecryptfs.info"
        fileinfo="${time_of_img}-enc"
        if [ -f "$file_path/parts" ]; then 
          fileinfo="${fileinfo}_${parts_of_img// /_}"
@@ -5902,12 +5938,14 @@ get_existing_parts_image() {
        fi
      elif is_gocryptfs_img "$file_path"; then
        mnt_src="$(get_gocryptfs_info_path "$file_path/")"
+       if ! is_safe_info_file "$mnt_src/gocryptfs.info" "disk_of_img parts_of_img time_of_img disks_size_all_of_img"; then
+         # Skip corrupted or unsafe encrypted image
+         continue
+       fi
        time_of_img=""
        parts_of_img=""
        disk_of_img=""
-       if is_safe_info_file "$mnt_src/gocryptfs.info" "disk_of_img parts_of_img time_of_img disks_size_all_of_img"; then
-         . "$mnt_src/gocryptfs.info"
-       fi
+       . "$mnt_src/gocryptfs.info"
        fileinfo="${time_of_img}-enc"
        if [ -f "$file_path/parts" ]; then 
          fileinfo="${fileinfo}_${parts_of_img// /_}"
@@ -5941,8 +5979,9 @@ get_existing_parts_image() {
        --title "$msg_nchc_clonezilla | $msg_mode: $ocs_mode_prompt" \
        --menu "$list_des:" 0 $rest_dia_width \
        $height $filelist 2> $TMP
+       dia_rc="$?"
        tgt_file="$(cat $TMP)"
-       if [ -z "$tgt_file" ]; then
+       if [ "$dia_rc" -ne 0 ] || [ -z "$tgt_file" ]; then
          $DIA --backtitle "$msg_nchc_free_software_labs" --title "$msg_nchc_clonezilla | $msg_mode: $ocs_mode_prompt" \
         --yesno "$msg_you_must_input_filename! $msg_do_u_want_to_do_it_again" 0 0
          ans_="$?"

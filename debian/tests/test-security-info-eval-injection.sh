@@ -1,7 +1,7 @@
 #!/bin/bash
 # Test verifying defense against command injection via repository .info files and eval in ocs-live-feed-img,
 # with full support for UTF-8 / Traditional Chinese metadata and directory names, Windows CRLF line endings,
-# and environment variable poisoning prevention (PATH, LD_PRELOAD).
+# environment variable poisoning prevention (PATH, LD_PRELOAD), and smooth exit / skipping of unsafe images.
 
 set -e
 
@@ -108,10 +108,11 @@ done
 echo "  PASS: All malicious payloads and environment poisoning attempts rejected."
 
 # -------------------------------------------------------------------
-# Test 2: Integration - Repo scanning defense against malicious ecryptfs.info
+# Test 2: Integration - Repo scanning skips evil image smoothly
 # -------------------------------------------------------------------
-echo "[Test 2] Testing repo scanning defense against malicious ecryptfs.info..."
+echo "[Test 2] Testing repo scanning skips evil image and selects valid image smoothly..."
 
+# Create 1 evil encrypted image
 mkdir -p "$imagedir/evil-ecryptfs"
 echo "sda" > "$imagedir/evil-ecryptfs/disk"
 echo "sda1" > "$imagedir/evil-ecryptfs/parts"
@@ -130,7 +131,14 @@ touch "$PWN_FILE_ECRYPTFS"
 id > "$PWN_FILE_ECRYPTFS"
 EOF
 
-# Run get_existing_disk_image (must NOT source evil ecryptfs.info)
+# Create 1 valid image
+mkdir -p "$imagedir/valid-disk-img"
+echo "sda" > "$imagedir/valid-disk-img/disk"
+echo "### Image created time: 2026-1210-1200" > "$imagedir/valid-disk-img/clonezilla-img"
+
+# Run get_existing_disk_image:
+# The evil image MUST be skipped with 'continue', NOT added to the menu as '-enc_',
+# and the valid image must be smoothly chosen.
 get_existing_disk_image "$ANS_TMP" 2>/dev/null
 
 if [ -f "$PWN_FILE_ECRYPTFS" ]; then
@@ -141,12 +149,32 @@ if [ "$PATH" != "$ORIGINAL_PATH" ]; then
   echo "FAIL: PATH environment variable was altered!"
   exit 1
 fi
-echo "  PASS: Malicious ecryptfs.info was safely blocked from execution and environment poisoning."
+
+chosen_img="$(cat "$ANS_TMP")"
+if [ "$chosen_img" != "valid-disk-img" ]; then
+  echo "FAIL: Expected 'valid-disk-img' to be selected smoothly, got '$chosen_img'!"
+  exit 1
+fi
+echo "  PASS: Evil image was skipped; valid image selected smoothly without menu crash."
 
 # -------------------------------------------------------------------
-# Test 3: Integration - Defense against malicious swappt-*.info
+# Test 3: Integration - check_input_target_image exits smoothly on evil image
 # -------------------------------------------------------------------
-echo "[Test 3] Testing defense against malicious swappt-*.info..."
+echo "[Test 3] Testing check_input_target_image exits smoothly on evil image..."
+
+evil_exit_code=0
+( check_input_target_image "$imagedir/evil-ecryptfs" ) </dev/null >/dev/null 2>&1 || evil_exit_code=$?
+
+if [ "$evil_exit_code" -ne 1 ]; then
+  echo "FAIL: Expected check_input_target_image to exit with 1 on evil image, got $evil_exit_code"
+  exit 1
+fi
+echo "  PASS: check_input_target_image smoothly rejected evil image with non-zero exit code."
+
+# -------------------------------------------------------------------
+# Test 4: Integration - Defense against malicious swappt-*.info
+# -------------------------------------------------------------------
+echo "[Test 4] Testing defense against malicious swappt-*.info..."
 
 SWAP_INFO="$TMP_TEST_DIR/swappt-sda2.info"
 cat <<EOF > "$SWAP_INFO"
@@ -173,9 +201,9 @@ fi
 echo "  PASS: Malicious swappt-*.info blocked from being sourced."
 
 # -------------------------------------------------------------------
-# Test 4: Direct start_ocs_service invocation in ocs-live-feed-img
+# Test 5: Direct start_ocs_service invocation in ocs-live-feed-img
 # -------------------------------------------------------------------
-echo "[Test 4] Testing ocs-live-feed-img direct invocation without eval..."
+echo "[Test 5] Testing ocs-live-feed-img direct invocation without eval..."
 
 # Malicious image name with command substitution
 target_dir='evil$(touch '"$PWN_FILE_FEED"')'
@@ -218,9 +246,9 @@ fi
 echo "  PASS: Built-in start_ocs_service runs directly; image name passed safely as passive data."
 
 # -------------------------------------------------------------------
-# Test 5: Traditional Chinese directory name and path traversal in live feed
+# Test 6: Traditional Chinese directory name and path traversal in live feed
 # -------------------------------------------------------------------
-echo "[Test 5] Testing Traditional Chinese directory name and path traversal..."
+echo "[Test 6] Testing Traditional Chinese directory name and path traversal..."
 
 zh_img_name="電腦備份-2026-12-09"
 target_dir="$zh_img_name"
