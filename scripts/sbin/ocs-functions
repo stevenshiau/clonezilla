@@ -1233,24 +1233,31 @@ is_safe_info_file() {
   local quoted_unsafe='[\$`\\]'
   local unquoted_safe='^[-a-zA-Z0-9_.:/%+]*$'
 
-  while IFS= read -r line || [ -n "$line" ]; do
+  report_security_warning() {
+    local wmsg="$1"
+    [ "$BOOTUP" = "color" ] && $SETCOLOR_WARNING
+    echo "$wmsg" >&2
+    [ "$BOOTUP" = "color" ] && $SETCOLOR_NORMAL
+    if [ "$ocs_batch_mode" != "on" ]; then
+      echo -n "${msg_press_enter_to_continue}" >&2
+      read -r
+    fi
+  }
+
+  while IFS= read -u 3 -r line || [ -n "$line" ]; do
     line="${line%$'\r'}"
     [[ "$line" =~ ^[[:space:]]*# ]] && continue
     [[ "$line" =~ ^[[:space:]]*$ ]] && continue
 
     if ! [[ "$line" =~ ^[[:space:]]*([a-zA-Z_][a-zA-Z0-9_]*)[[:space:]]*=[[:space:]]*(.*)[[:space:]]*$ ]]; then
-      [ "$BOOTUP" = "color" ] && $SETCOLOR_WARNING
-      echo "Security warning: Suspicious non-assignment line in $info_f: '$line'" >&2
-      [ "$BOOTUP" = "color" ] && $SETCOLOR_NORMAL
+      report_security_warning "${msg_security_warning_suspicious_line} $info_f: '$line'"
       return 1
     fi
     key="${BASH_REMATCH[1]}"
     val="${BASH_REMATCH[2]}"
 
     if [[ "$key" =~ $dangerous_keys ]]; then
-      [ "$BOOTUP" = "color" ] && $SETCOLOR_WARNING
-      echo "Security warning: Dangerous variable name '$key' in $info_f" >&2
-      [ "$BOOTUP" = "color" ] && $SETCOLOR_NORMAL
+      report_security_warning "${msg_security_warning_dangerous_var_name} '$key' in $info_f"
       return 1
     fi
 
@@ -1263,9 +1270,7 @@ is_safe_info_file() {
         fi
       done
       if [ "$key_ok" = "no" ]; then
-        [ "$BOOTUP" = "color" ] && $SETCOLOR_WARNING
-        echo "Security warning: Unexpected key '$key' in $info_f (allowed: $allowed_keys)" >&2
-        [ "$BOOTUP" = "color" ] && $SETCOLOR_NORMAL
+        report_security_warning "${msg_security_warning_unexpected_key} '$key' in $info_f (allowed: $allowed_keys)"
         return 1
       fi
     fi
@@ -1274,29 +1279,23 @@ is_safe_info_file() {
       val="${val#\"}"
       val="${val%\"}"
       if [[ "$val" == *\"* ]] || [[ "$val" =~ $quoted_unsafe ]]; then
-        [ "$BOOTUP" = "color" ] && $SETCOLOR_WARNING
-        echo "Security warning: Disallowed characters in double-quoted value for key $key in $info_f" >&2
-        [ "$BOOTUP" = "color" ] && $SETCOLOR_NORMAL
+        report_security_warning "${msg_security_warning_disallowed_char_double_quoted} $key in $info_f"
         return 1
       fi
     elif [[ "$val" == \'*\' && "$val" == *\' ]]; then
       val="${val#\'}"
       val="${val%\'}"
       if [[ "$val" == *\'* ]]; then
-        [ "$BOOTUP" = "color" ] && $SETCOLOR_WARNING
-        echo "Security warning: Disallowed characters in single-quoted value for key $key in $info_f" >&2
-        [ "$BOOTUP" = "color" ] && $SETCOLOR_NORMAL
+        report_security_warning "${msg_security_warning_disallowed_char_single_quoted} $key in $info_f"
         return 1
       fi
     else
       if ! [[ "$val" =~ $unquoted_safe ]]; then
-        [ "$BOOTUP" = "color" ] && $SETCOLOR_WARNING
-        echo "Security warning: Disallowed characters in unquoted value for key $key in $info_f: '$val'" >&2
-        [ "$BOOTUP" = "color" ] && $SETCOLOR_NORMAL
+        report_security_warning "${msg_security_warning_disallowed_char_unquoted} $key in $info_f: '$val'"
         return 1
       fi
     fi
-  done < "$info_f"
+  done 3< "$info_f"
   return 0
 } # end of is_safe_info_file
 #
@@ -4944,7 +4943,7 @@ check_input_target_image() {
   if is_ecryptfs_img "$tgt_dir"; then
     if ! is_safe_info_file "$tgt_dir/ecryptfs.info" "disk_of_img parts_of_img time_of_img disks_size_all_of_img"; then
       [ "$BOOTUP" = "color" ] && $SETCOLOR_FAILURE
-      echo "Corrupted or unsafe image metadata found in $tgt_dir/ecryptfs.info!" | tee --append ${OCS_LOGFILE}
+      echo "${msg_corrupted_or_unsafe_image_metadata} $tgt_dir/ecryptfs.info!" | tee --append ${OCS_LOGFILE}
       [ "$BOOTUP" = "color" ] && $SETCOLOR_NORMAL
       echo "$msg_program_stop!!!" | tee --append ${OCS_LOGFILE}
       [ "$save_restore_error_log" = "yes" ] && copy_error_log
@@ -4958,7 +4957,7 @@ check_input_target_image() {
     local mnt_src="$(get_gocryptfs_info_path "$tgt_dir/")"
     if ! is_safe_info_file "$mnt_src/gocryptfs.info" "disk_of_img parts_of_img time_of_img disks_size_all_of_img"; then
       [ "$BOOTUP" = "color" ] && $SETCOLOR_FAILURE
-      echo "Corrupted or unsafe image metadata found in $mnt_src/gocryptfs.info!" | tee --append ${OCS_LOGFILE}
+      echo "${msg_corrupted_or_unsafe_image_metadata} $mnt_src/gocryptfs.info!" | tee --append ${OCS_LOGFILE}
       [ "$BOOTUP" = "color" ] && $SETCOLOR_NORMAL
       echo "$msg_program_stop!!!" | tee --append ${OCS_LOGFILE}
       [ "$save_restore_error_log" = "yes" ] && copy_error_log

@@ -11,6 +11,11 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 export DRBL_SCRIPT_PATH="/usr/share/drbl"
 . "$SCRIPT_DIR/conf/drbl-ocs.conf"
 . "$SCRIPT_DIR/scripts/sbin/ocs-functions"
+if [ -f "/root/drbl/lang/bash/en_US" ]; then
+  . "/root/drbl/lang/bash/en_US"
+elif [ -f "/usr/share/drbl/lang/bash/en_US" ]; then
+  . "/usr/share/drbl/lang/bash/en_US"
+fi
 
 TMP_TEST_DIR=$(mktemp -d /tmp/test-sec.XXXXXX)
 export TMP_TEST_DIR
@@ -21,6 +26,9 @@ mkdir -p "$imagedir"
 
 export OCS_LOGFILE="$TMP_TEST_DIR/ocs.log"
 touch "$OCS_LOGFILE"
+
+export ocs_batch_mode="on"
+export msg_press_enter_to_continue='Press "Enter" to continue......'
 
 # Mock dialog program $DIA
 DIA_MOCK="$TMP_TEST_DIR/mock_dia.sh"
@@ -106,6 +114,16 @@ for idx in "${!malicious_payloads[@]}"; do
   fi
 done
 echo "  PASS: All malicious payloads and environment poisoning attempts rejected."
+
+# 1.5 Test interactive pause when ocs_batch_mode != "on"
+PAUSE_TEST_FILE="$TMP_TEST_DIR/pause_test.info"
+echo "id > /tmp/pwn" > "$PAUSE_TEST_FILE"
+pause_output="$(echo "" | ( ocs_batch_mode="off" is_safe_info_file "$PAUSE_TEST_FILE" ) 2>&1 || true)"
+if [[ "$pause_output" != *"Press \"Enter\" to continue"* ]]; then
+  echo "FAIL: Expected 'Press \"Enter\" to continue' in interactive warning output, got: $pause_output"
+  exit 1
+fi
+echo "  PASS: is_safe_info_file correctly paused and prompted for Enter when not in batch mode."
 
 # -------------------------------------------------------------------
 # Test 2: Integration - Repo scanning skips evil image smoothly
