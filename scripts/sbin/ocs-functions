@@ -15787,7 +15787,7 @@ download_clonezilla_live() {
       echo "No Clonezilla live iso was assigned in drbl-ocs.conf or command line option."
       echo "Trying to find the available Clonezilla live iso from sourceforge..."
       cz_ver="$(LC_ALL=C get-latest-ocs-live-ver $cz_iso_branch)"
-      iso_url_ocs_live="http://downloads.sourceforge.net/clonezilla/clonezilla-live-${cz_ver}${arch_tag}.iso"
+      iso_url_ocs_live="https://downloads.sourceforge.net/clonezilla/clonezilla-live-${cz_ver}${arch_tag}.iso"
     fi
   fi
   if [ -z "$iso_url_ocs_live" ]; then
@@ -15804,7 +15804,7 @@ download_clonezilla_live() {
   fi
 
   case "$iso_url_ocs_live" in
-  http://*|ftp://*)
+  http://*|https://*|ftp://*)
     ocs_live_url_path="$(LC_ALL=C dirname $iso_url_ocs_live)"
     ocs_live_iso="$(LC_ALL=C basename $iso_url_ocs_live)"
     if [ "$ocs_live_url_path" = "." ]; then
@@ -15820,7 +15820,7 @@ download_clonezilla_live() {
     echo "Downloading the Clonezilla live iso from $ocs_live_url_path/$ocs_live_iso..."
     wget -P "$ocslive_tmp" $ocs_live_url_path/$ocs_live_iso
     rc="$?"
-    if [ "$rc" -ne 0 ]; then
+    if [ "$rc" -ne 0 -o ! -e "$ocslive_tmp/$ocs_live_iso" ]; then
       [ "$BOOTUP" = "color" ] && $SETCOLOR_FAILURE
       echo "Failed to download Clonezilla live iso from $ocs_live_url_path/$ocs_live_iso!"
       [ "$BOOTUP" = "color" ] && $SETCOLOR_NORMAL
@@ -15831,17 +15831,25 @@ download_clonezilla_live() {
     ocs_live_iso_file="$ocslive_tmp/$ocs_live_iso"
     ;;
   file://*)
-    local_cz_file="$(echo $iso_url_ocs_live | sed -e "s|file://||g")"
+    local_cz_file="$(echo $iso_url_ocs_live | sed -e "s|^file://||g")"
     if [ -e "$local_cz_file" ]; then
       ocs_live_iso_file="$local_cz_file"
     else
       [ "$BOOTUP" = "color" ] && $SETCOLOR_FAILURE
-      echo "Local Clonezilla live file \"$ocs_live_url_path\" _NOT_ found!"
+      echo "Local Clonezilla live file \"$local_cz_file\" _NOT_ found!"
       [ "$BOOTUP" = "color" ] && $SETCOLOR_NORMAL
       echo "$msg_program_stop"
       [ -d "$ocslive_tmp" -a -n "$(echo "$ocslive_tmp" | grep "ocslive")" ] && rm -rf $ocslive_tmp
       exit 1
     fi
+    ;;
+  *)
+    [ "$BOOTUP" = "color" ] && $SETCOLOR_FAILURE
+    echo "Unknown or unsupported URL/file format: $iso_url_ocs_live!"
+    echo "$msg_program_stop!"
+    [ "$BOOTUP" = "color" ] && $SETCOLOR_NORMAL
+    [ -d "$ocslive_tmp" -a -n "$(echo "$ocslive_tmp" | grep "ocslive")" ] && rm -rf $ocslive_tmp
+    exit 1
     ;;
   esac
 } # end of download_clonezilla_live
