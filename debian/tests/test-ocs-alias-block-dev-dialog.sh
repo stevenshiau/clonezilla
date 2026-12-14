@@ -12,6 +12,8 @@ rm -f /tmp/use_ocs_alias_blkdev.state /run/live/use_ocs_alias_blkdev.state
 msg_nchc_free_software_labs="NCHC Free Software Labs"
 msg_nchc_clonezilla="Clonezilla"
 msg_ocs_alias_block_dev_des="Choose if you want to use Clonezilla alias block device name"
+msg_use_linux_kernel_block_dev_name="Use Linux kernel block device name (i.e., sd*, nvme*...)"
+msg_use_ocs_alias_block_dev_name="Use Clonezilla alias block device name (i.e., ocs-*d*)"
 DIA_ESC=""
 
 # Load ask_use_ocs_alias_blkdev function from scripts/sbin/ocs-functions
@@ -342,6 +344,107 @@ if [ "$third_item" != "ocs-nd03[nvme0n1]" ]; then
 fi
 
 rm -rf "$MOCK_MAPPED_DIR"
+
+# Test 12: Test dialog menu prompt parameters with English (en_US)
+echo "Testing dialog menu prompts with English (en_US)..."
+rm -f /tmp/use_ocs_alias_blkdev.state
+echo "" > "$CONF_DIR/ocs-live-test.conf"
+ask_use_ocs_alias_blkdev_done="no"
+use_ocs_alias_blkdev="default"
+
+if [ -f "/root/drbl/lang/bash/en_US" ]; then
+  . "/root/drbl/lang/bash/en_US"
+elif [ -f "/usr/share/drbl/lang/bash/en_US" ]; then
+  . "/usr/share/drbl/lang/bash/en_US"
+fi
+
+captured_dia_args=()
+mock_dia_inspect() {
+  captured_dia_args=("$@")
+  echo " " >&2
+  return 0
+}
+export -f mock_dia_inspect
+eval "${TEST_FUNC_CODE//\$DIA/mock_dia_inspect}"
+
+ask_use_ocs_alias_blkdev
+
+expected_kernel_en="Use Linux kernel block device name (i.e., sd*, nvme*...)"
+expected_alias_en="Use Clonezilla alias block device name (i.e., ocs-*d*)"
+
+# In dialog command:
+# captured_dia_args:
+# --backtitle "$msg_nchc_free_software_labs" --title "$msg_nchc_clonezilla" --menu "$msg_ocs_alias_block_dev_des" 0 0 0 [DIA_ESC] " " "$expected_kernel_en" "-uoab" "$expected_alias_en"
+found_kernel_arg=0
+found_alias_arg=0
+for i in "${!captured_dia_args[@]}"; do
+  if [ "${captured_dia_args[$i]}" = " " ] && [ "${captured_dia_args[$((i+1))]}" = "$expected_kernel_en" ]; then
+    found_kernel_arg=1
+  fi
+  if [ "${captured_dia_args[$i]}" = "-uoab" ] && [ "${captured_dia_args[$((i+1))]}" = "$expected_alias_en" ]; then
+    found_alias_arg=1
+  fi
+done
+
+if [ "$found_kernel_arg" -ne 1 ]; then
+  echo "FAIL: Expected English kernel device prompt in dialog args, got: ${captured_dia_args[*]}"
+  exit 1
+fi
+if [ "$found_alias_arg" -ne 1 ]; then
+  echo "FAIL: Expected English alias device prompt in dialog args, got: ${captured_dia_args[*]}"
+  exit 1
+fi
+
+# Test 13: Test dialog menu prompt parameters with Traditional Chinese (zh_TW.UTF-8)
+echo "Testing dialog menu prompts with Traditional Chinese (zh_TW.UTF-8)..."
+rm -f /tmp/use_ocs_alias_blkdev.state
+echo "" > "$CONF_DIR/ocs-live-test.conf"
+ask_use_ocs_alias_blkdev_done="no"
+use_ocs_alias_blkdev="default"
+
+if [ -f "/root/drbl/lang/bash/zh_TW.UTF-8" ]; then
+  . "/root/drbl/lang/bash/zh_TW.UTF-8"
+elif [ -f "/usr/share/drbl/lang/bash/zh_TW.UTF-8" ]; then
+  . "/usr/share/drbl/lang/bash/zh_TW.UTF-8"
+fi
+
+captured_dia_args=()
+mock_dia_inspect_tw() {
+  captured_dia_args=("$@")
+  echo "-uoab" >&2
+  return 0
+}
+export -f mock_dia_inspect_tw
+eval "${TEST_FUNC_CODE//\$DIA/mock_dia_inspect_tw}"
+
+ask_use_ocs_alias_blkdev
+
+expected_kernel_tw="使用 Linux 核心區塊裝置名稱 (例如：sd*, nvme*...)"
+expected_alias_tw="使用 Clonezilla 別名區塊裝置名稱 (例如：ocs-*d*)"
+
+found_kernel_arg=0
+found_alias_arg=0
+for i in "${!captured_dia_args[@]}"; do
+  if [ "${captured_dia_args[$i]}" = " " ] && [ "${captured_dia_args[$((i+1))]}" = "$expected_kernel_tw" ]; then
+    found_kernel_arg=1
+  fi
+  if [ "${captured_dia_args[$i]}" = "-uoab" ] && [ "${captured_dia_args[$((i+1))]}" = "$expected_alias_tw" ]; then
+    found_alias_arg=1
+  fi
+done
+
+if [ "$found_kernel_arg" -ne 1 ]; then
+  echo "FAIL: Expected Traditional Chinese kernel device prompt in dialog args, got: ${captured_dia_args[*]}"
+  exit 1
+fi
+if [ "$found_alias_arg" -ne 1 ]; then
+  echo "FAIL: Expected Traditional Chinese alias device prompt in dialog args, got: ${captured_dia_args[*]}"
+  exit 1
+fi
+if [ "$use_ocs_alias_blkdev" != "yes" ]; then
+  echo "FAIL: Expected use_ocs_alias_blkdev='yes' when selecting -uoab in zh_TW environment"
+  exit 1
+fi
 
 echo "PASS: All ask_use_ocs_alias_blkdev and reset assertions passed successfully!"
 exit 0
