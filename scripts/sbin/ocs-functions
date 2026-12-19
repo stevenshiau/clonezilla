@@ -1257,6 +1257,7 @@ is_safe_info_file() {
     fi
     key="${BASH_REMATCH[1]}"
     val="${BASH_REMATCH[2]}"
+    val="${val%"${val##*[![:space:]]}"}"
 
     if [[ "$key" =~ $dangerous_keys ]]; then
       report_security_warning "${msg_security_warning_dangerous_var_name} '$key' in $info_f"
@@ -1317,18 +1318,35 @@ output_swap_partition_uuid_label() {
   # /dev/sda3: TYPE="swap" LABEL="SWAP-sda3"
   if type blkid &>/dev/null; then
     echo -n "Saving swap $swap_dev info in $output_swap_info... "
-    blkinfo="$(mktemp /tmp/blkinfo.XXXXXX)"
-    LC_ALL=C blkid -c /dev/null $swap_dev | grep -o -E '\<UUID="[^[:space:]]*"($|[[:space:]]+)' > $blkinfo
-    LC_ALL=C blkid -c /dev/null $swap_dev | grep -o -E '\<LABEL="[^[:space:]]*"($|[[:space:]]+)' >> $blkinfo
-    UUID=""
-    LABEL=""
-    if is_safe_info_file "$blkinfo" "UUID LABEL"; then
-      . $blkinfo
+    UUID="$(LC_ALL=C blkid -s UUID -o value -c /dev/null $swap_dev 2>/dev/null || true)"
+    LABEL="$(LC_ALL=C blkid -s LABEL -o value -c /dev/null $swap_dev 2>/dev/null || true)"
+    if [[ "$UUID" == *": "* ]]; then
+      if [[ "$UUID" =~ (^|[[:space:]])UUID=\"([^\"]*)\" ]]; then
+        UUID="${BASH_REMATCH[2]}"
+      else
+        UUID=""
+      fi
     fi
-    [ -z "$UUID" -a -z "$LABEL" ] && echo "Warning! UUID and LABLE of swap dev $swap_dev are nothing!"
+    if [[ "$LABEL" == *": "* ]]; then
+      if [[ "$LABEL" =~ (^|[[:space:]])LABEL=\"([^\"]*)\" ]]; then
+        LABEL="${BASH_REMATCH[2]}"
+      else
+        LABEL=""
+      fi
+    fi
+    if [ -z "$UUID" ] && [ -z "$LABEL" ]; then
+      local blkid_out
+      blkid_out="$(LC_ALL=C blkid -c /dev/null $swap_dev 2>/dev/null || true)"
+      if [[ "$blkid_out" =~ (^|[[:space:]])UUID=\"([^\"]*)\" ]]; then
+        UUID="${BASH_REMATCH[2]}"
+      fi
+      if [[ "$blkid_out" =~ (^|[[:space:]])LABEL=\"([^\"]*)\" ]]; then
+        LABEL="${BASH_REMATCH[2]}"
+      fi
+    fi
+    [ -z "$UUID" -a -z "$LABEL" ] && echo "Warning! UUID and LABEL of swap dev $swap_dev are nothing!"
     echo "UUID=\"$UUID\"" > $output_swap_info
     echo "LABEL=\"$LABEL\"" >> $output_swap_info
-    [ -e "$blkinfo" ] && rm -f $blkinfo
     echo "done!"
   else
     [ "$BOOTUP" = "color" ] && $SETCOLOR_WARNING
@@ -1336,7 +1354,7 @@ output_swap_partition_uuid_label() {
     [ "$BOOTUP" = "color" ] && $SETCOLOR_NORMAL
   fi
   sp_size="$(ocs-get-dev-info $swap_dev size 2>/dev/null)"
-  if [ -z "$(grep -Eo "^$swap_dev swap $sp_size" $swap_path/dev-fs.list)" ]; then
+  if [ ! -e "$swap_path/dev-fs.list" ] || [ -z "$(grep -Eo "^$swap_dev swap $sp_size" $swap_path/dev-fs.list 2>/dev/null)" ]; then
     # Avoid duplicated one.
     echo "Writing swap info to $swap_path/dev-fs.list... "
     echo "$swap_dev swap $sp_size" >> $swap_path/dev-fs.list

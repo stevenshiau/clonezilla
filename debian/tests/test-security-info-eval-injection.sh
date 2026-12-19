@@ -84,6 +84,15 @@ if ! is_safe_info_file "$UNQUOTED_INFO" "time_of_img disk_of_img"; then
 fi
 echo "  PASS: Valid unquoted info file validated successfully."
 
+# 1.3b Valid values with trailing spaces
+TRAILING_SPACE_INFO="$TMP_TEST_DIR/trailing_space.info"
+printf 'UUID="889dd92c-532a-40cf-aeec-dabcd603b217" \r\nLABEL="my swap"   \r\ndisk_of_img=sda \r\n' > "$TRAILING_SPACE_INFO"
+if ! is_safe_info_file "$TRAILING_SPACE_INFO" "UUID LABEL disk_of_img"; then
+  echo "FAIL: Valid info file with trailing spaces was rejected!"
+  exit 1
+fi
+echo "  PASS: Valid values with trailing spaces validated successfully."
+
 # 1.4 Malicious files must all be rejected
 MAL_TEST_DIR="$TMP_TEST_DIR/malicious"
 mkdir -p "$MAL_TEST_DIR"
@@ -286,5 +295,111 @@ for bad_dir in "../../etc" "/var/tmp" "../secret" "foo/bar"; do
   fi
 done
 echo "  PASS: Path traversal attempts correctly rejected."
+
+# -------------------------------------------------------------------
+# Test 7: output_swap_partition_uuid_label with realistic blkid output
+# -------------------------------------------------------------------
+echo "[Test 7] Testing output_swap_partition_uuid_label with realistic blkid output..."
+
+SWAP_TEST_DIR="$TMP_TEST_DIR/swap_test"
+mkdir -p "$SWAP_TEST_DIR"
+
+# Mock ocs-get-dev-info
+ocs-get-dev-info() {
+  echo "2097152"
+}
+export -f ocs-get-dev-info
+
+# 7.1 Swap partition with UUID followed by TYPE="swap" and PARTUUID
+blkid() {
+  case "$*" in
+    *nvme0n1p3*)
+      echo '/dev/nvme0n1p3: UUID="889dd92c-532a-40cf-aeec-dabcd603b217" TYPE="swap" PARTUUID="12345678-01"'
+      ;;
+    *sda2*)
+      echo '/dev/sda2: LABEL="my swap" UUID="92d422f0-3a17-4e69-93f0-f8fd1091e5eb" TYPE="swap"'
+      ;;
+    *)
+      echo ""
+      ;;
+  esac
+}
+export -f blkid
+
+out_nvme="$SWAP_TEST_DIR/swappt-nvme0n1p3.info"
+swap_log="$SWAP_TEST_DIR/swap_out.log"
+output_swap_partition_uuid_label /dev/nvme0n1p3 "$out_nvme" > "$swap_log" 2>&1
+
+if grep -qi "security warning" "$swap_log"; then
+  echo "FAIL: Security warning triggered during swap partition info saving: $(cat "$swap_log")"
+  exit 1
+fi
+if grep -qi "Warning! UUID and" "$swap_log"; then
+  echo "FAIL: Swap dev UUID/LABEL reported as empty: $(cat "$swap_log")"
+  exit 1
+fi
+
+UUID=""
+LABEL=""
+. "$out_nvme"
+if [ "$UUID" != "889dd92c-532a-40cf-aeec-dabcd603b217" ]; then
+  echo "FAIL: Expected UUID '889dd92c-532a-40cf-aeec-dabcd603b217', got '$UUID'"
+  exit 1
+fi
+if [ -n "$LABEL" ]; then
+  echo "FAIL: Expected empty LABEL, got '$LABEL'"
+  exit 1
+fi
+echo "  PASS: nvme0n1p3 swap UUID extracted cleanly without security warnings."
+
+# 7.2 Swap partition with LABEL containing spaces
+out_sda2="$SWAP_TEST_DIR/swappt-sda2.info"
+output_swap_partition_uuid_label /dev/sda2 "$out_sda2" > "$swap_log" 2>&1
+
+if grep -qi "security warning" "$swap_log"; then
+  echo "FAIL: Security warning triggered during swap partition info saving for sda2: $(cat "$swap_log")"
+  exit 1
+fi
+
+UUID=""
+LABEL=""
+. "$out_sda2"
+if [ "$UUID" != "92d422f0-3a17-4e69-93f0-f8fd1091e5eb" ]; then
+  echo "FAIL: Expected UUID '92d422f0-3a17-4e69-93f0-f8fd1091e5eb', got '$UUID'"
+  exit 1
+fi
+if [ "$LABEL" != "my swap" ]; then
+  echo "FAIL: Expected LABEL 'my swap', got '$LABEL'"
+  exit 1
+fi
+echo "  PASS: sda2 swap UUID and space-containing LABEL extracted cleanly."
+
+# 7.3 Standard blkid returning raw values via -s <tag> -o value
+blkid() {
+  if [[ "$*" == *"-s UUID -o value"* ]]; then
+    echo "11223344-5566-7788-99aa-bbccddeeff00"
+  elif [[ "$*" == *"-s LABEL -o value"* ]]; then
+    echo "Standard Swap"
+  else
+    echo ""
+  fi
+}
+export -f blkid
+
+out_std="$SWAP_TEST_DIR/swappt-std.info"
+output_swap_partition_uuid_label /dev/sda3 "$out_std" > "$swap_log" 2>&1
+
+UUID=""
+LABEL=""
+. "$out_std"
+if [ "$UUID" != "11223344-5566-7788-99aa-bbccddeeff00" ]; then
+  echo "FAIL: Expected UUID '11223344-5566-7788-99aa-bbccddeeff00', got '$UUID'"
+  exit 1
+fi
+if [ "$LABEL" != "Standard Swap" ]; then
+  echo "FAIL: Expected LABEL 'Standard Swap', got '$LABEL'"
+  exit 1
+fi
+echo "  PASS: Raw blkid -o value output extracted cleanly."
 
 echo "=== All Security and Compatibility Tests Passed Successfully! ==="
