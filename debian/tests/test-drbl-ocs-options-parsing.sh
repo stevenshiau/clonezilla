@@ -240,7 +240,21 @@ if [[ "$res" != *"--irvdd"* ]]; then
   exit 1
 fi
 
-# Test 10: Verify -rvds and -irvdd are present in drbl-functions checklist menus
+# Test 10: Test -noabo and --not-only-access-by-owner option
+echo "Testing -noabo, --not-only-access-by-owner..."
+res=$(test_parse -noabo)
+if [[ "$res" != *"-noabo"* ]]; then
+  echo "FAIL: -noabo not added to OCS_OPT (got: $res)"
+  exit 1
+fi
+
+res=$(test_parse --not-only-access-by-owner)
+if [[ "$res" != *"-noabo"* ]]; then
+  echo "FAIL: --not-only-access-by-owner not added to OCS_OPT (got: $res)"
+  exit 1
+fi
+
+# Test 11: Verify -rvds and -irvdd are present in drbl-functions checklist menus
 echo "Testing presence of -rvds and -irvdd in drbl-functions checklist menus..."
 DRBL_FUNC_PATH="${DRBL_SCRIPT_PATH:-/usr/share/drbl}/sbin/drbl-functions"
 [ ! -f "$DRBL_FUNC_PATH" ] && DRBL_FUNC_PATH="/root/drbl/scripts/sbin/drbl-functions"

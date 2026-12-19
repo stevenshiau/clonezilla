@@ -4768,6 +4768,14 @@ task_postprocessing() {
     echo $msg_delimiter_star_line | tee --append $OCS_LOGFILE
   fi
 
+  # Ensure image directory permissions are open if portable filesystem or only_access_by_owner is no
+  case "$mode" in
+    savedisk|saveparts)
+      set_dir_access_mode_for_img "$img_dir"
+      [ -n "$target_dir_orig" -a -d "$ocsroot_orig/$target_dir_orig" ] && set_dir_access_mode_for_img "$ocsroot_orig/$target_dir_orig"
+      ;;
+  esac
+
   #
   echo "Now syncing - flush filesystem buffers..." | tee --append ${OCS_LOGFILE}
   sync;sync;sync | tee --append ${OCS_LOGFILE}
@@ -10899,6 +10907,7 @@ task_saveparts() {
 
   # Create the image directory
   mkdir -p "$target_dir_fullpath"
+  set_dir_access_mode_for_img "$target_dir_fullpath"
 
   # Save multipath infomation file
   if ls ${MULTIPATH_INFODIR}/*-multipath >/dev/null 2>&1; then
@@ -17439,11 +17448,62 @@ create_LVM_bt_image_files_from_partclone_img() {
   done < $LOGV_PARSE_CONF
 } # end of create_LVM_bt_image_files_from_partclone_img
 #
+get_path_fs_type() {
+  # Function to get the filesystem type of a given path (file or directory, existing or not yet created)
+  local p_="$1"
+  local target_p_="$p_"
+  while [ -n "$target_p_" ] && [ ! -e "$target_p_" ]; do
+    local parent_p_="$(dirname "$target_p_")"
+    [ "$parent_p_" = "$target_p_" ] && break
+    target_p_="$parent_p_"
+  done
+  [ -z "$target_p_" -o ! -e "$target_p_" ] && target_p_="."
+  local fs_
+  fs_="$(LC_ALL=C findmnt -n -o FSTYPE --target "$target_p_" 2>/dev/null || LC_ALL=C df -T "$target_p_" 2>/dev/null | awk 'NR==2 {print $2}')"
+  echo "$fs_"
+} # end of get_path_fs_type
+#
+set_dir_access_mode_for_img() {
+  local target_d="$1"
+  [ -z "$target_d" -o ! -d "$target_d" ] && return 0
+  local dir_fs="$(get_path_fs_type "$target_d")"
+  case "$dir_fs" in
+    *ntfs*|*NTFS*|*vfat*|*fat*|*FAT*|*msdos*|*exfat*)
+      chmod 777 "$target_d" 2>/dev/null || true
+      ;;
+    *)
+      if [ "$only_access_by_owner" = "no" ]; then
+        chmod 777 "$target_d" 2>/dev/null || true
+      fi
+      ;;
+  esac
+} # end of set_dir_access_mode_for_img
+#
 set_acess_mode_for_img() {
   local img_prefix="$1"
-  if [ "$only_access_by_owner" = "yes" -a -n "$img_prefix" ]; then
+  [ -z "$img_prefix" ] && return 0
+
+  local target_fs=""
+  for f in $img_prefix; do
+    target_fs="$(get_path_fs_type "$f")"
+    break
+  done
+  [ -z "$target_fs" ] && target_fs="$(get_path_fs_type "$img_prefix")"
+
+  local is_portable_fs="no"
+  case "$target_fs" in
+    *ntfs*|*NTFS*|*vfat*|*fat*|*FAT*|*msdos*|*exfat*) is_portable_fs="yes" ;;
+  esac
+
+  if [ "$is_portable_fs" = "yes" ]; then
+    echo "Change mode to 644 for portable filesystem ($target_fs): $img_prefix"
+    chmod 644 $img_prefix 2>/dev/null
+  elif [ "$only_access_by_owner" = "yes" ]; then
     echo "Change mode to 600 for these files: $img_prefix"
     chmod 600 $img_prefix 2>/dev/null
+  else
+    echo "Change mode to 644 for these files: $img_prefix"
+    chmod 644 $img_prefix 2>/dev/null
   fi
 } # end of set_acess_mode_for_img
 #
@@ -20760,8 +20820,31 @@ mount_ntfs_partition() {
 
   # 2. Prioritize in-kernel 'ntfs3' driver (Linux 5.15+ to 6.x)
   if modprobe ntfs3 2>/dev/null || grep -q "[[:space:]]ntfs3$" /proc/filesystems 2>/dev/null || modinfo ntfs3 &>/dev/null; then
-    LC_ALL=C mount -i -t ntfs3 "${mnt_opt_arr[@]}" "$target_dev_" "$mnt_" 2>/dev/null
-    rc=$?
+    local -a ntfs3_opt_arr=()
+    local ntfs3_opts=""
+    if [ "$check_rw" = "yes" ]; then
+      case ",$mnt_opts_," in
+        *,noacsrules,*) ntfs3_opts="$mnt_opts_" ;;
+        *)
+          if [ -n "$mnt_opts_" ]; then
+            ntfs3_opts="noacsrules,$mnt_opts_"
+          else
+            ntfs3_opts="noacsrules"
+          fi
+          ;;
+      esac
+      ntfs3_opt_arr=(-o "$ntfs3_opts")
+      LC_ALL=C mount -i -t ntfs3 "${ntfs3_opt_arr[@]}" "$target_dev_" "$mnt_" 2>/dev/null
+      rc=$?
+      if [ $rc -ne 0 ] || ! mountpoint -q "$mnt_"; then
+        # Retry without noacsrules in case the driver/kernel does not support it
+        LC_ALL=C mount -i -t ntfs3 "${mnt_opt_arr[@]}" "$target_dev_" "$mnt_" 2>/dev/null
+        rc=$?
+      fi
+    else
+      LC_ALL=C mount -i -t ntfs3 "${mnt_opt_arr[@]}" "$target_dev_" "$mnt_" 2>/dev/null
+      rc=$?
+    fi
     if [ $rc -eq 0 ] && mountpoint -q "$mnt_"; then
       if [ "$check_rw" = "yes" ]; then
         test_file="$(mktemp "$mnt_/.ocs_ntfs_test.XXXXXX" 2>/dev/null)"

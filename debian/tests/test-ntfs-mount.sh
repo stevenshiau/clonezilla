@@ -90,7 +90,7 @@ echo "[Test 2] Testing in-kernel ntfs3 driver priority when ntfs is legacy/absen
   mkdir -p "$MOCK_BIN"
   export PATH="$MOCK_BIN:$PATH"
 
-  CALL_LOG="$TEST_DIR/calls.log"
+  export CALL_LOG="$TEST_DIR/calls.log"
 
   cat <<EOF > "$MOCK_BIN/modinfo"
 #!/bin/bash
@@ -147,12 +147,35 @@ EOF
     exit 1
   fi
 
-  if ! grep -q "mount -i -t ntfs3 -o noatime /dev/nvme0n1p2 $MNT_DIR" "$CALL_LOG"; then
-    echo "FAIL: Expected 'mount -i -t ntfs3' call in log, got:"
+  if ! grep -q "mount -i -t ntfs3 -o noacsrules,noatime /dev/nvme0n1p2 $MNT_DIR" "$CALL_LOG"; then
+    echo "FAIL: Expected 'mount -i -t ntfs3 -o noacsrules,noatime' call in log, got:"
     cat "$CALL_LOG"
     exit 1
   fi
-  echo "  PASS: In-kernel ntfs3 driver prioritized when ntfs is legacy."
+
+  # Test fallback when noacsrules option is rejected by kernel/driver
+  > "$CALL_LOG"
+  cat <<'EOF' > "$MOCK_BIN/mount"
+#!/bin/bash
+echo "mount $*" >> "$CALL_LOG"
+if [[ "$*" == *"noacsrules"* ]]; then
+  # Simulate kernel rejecting noacsrules option
+  exit 1
+fi
+exit 0
+EOF
+  chmod +x "$MOCK_BIN/mount"
+  out=$(mount_ntfs_partition "nvme0n1p2" "$MNT_DIR" "noatime")
+  if [[ "$out" != *"in-kernel ntfs3 driver"* ]]; then
+    echo "FAIL: Expected 'in-kernel ntfs3 driver' in fallback output, got: $out"
+    exit 1
+  fi
+  if ! grep -q "mount -i -t ntfs3 -o noatime /dev/nvme0n1p2 $MNT_DIR" "$CALL_LOG"; then
+    echo "FAIL: Expected fallback 'mount -i -t ntfs3 -o noatime' call in log, got:"
+    cat "$CALL_LOG"
+    exit 1
+  fi
+  echo "  PASS: In-kernel ntfs3 driver prioritized with noacsrules and fallback verified."
 )
 
 # -------------------------------------------------------------
