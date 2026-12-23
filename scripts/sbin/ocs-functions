@@ -2208,10 +2208,10 @@ check_input_partition() {
     fi
     for ipart in $tgt_parts; do
       if ! is_partition "$ipart"; then
-        if [ "$allow_disk_with_fs" = "yes" ]; then
+        if [ "$allow_disk_with_fs" = "yes" ] || [[ "$ipart" =~ ^mapper/ ]]; then
           hd_fs="$(LC_ALL=C ocs-get-dev-info "/dev/$ipart" filesystem 2>/dev/null)"
-	  if [ -n "$hd_fs" ]; then
-            # Disk block device with file system. Allow it.
+	  if [ -n "$hd_fs" ] || ([ -b "/dev/$ipart" ] && [[ "$ipart" =~ ^mapper/ ]]); then
+            # Disk or mapper block device with file system. Allow it.
             continue
 	  fi
 	fi
@@ -5109,12 +5109,12 @@ get_disk_or_part_hardware_info() {
   local dsize x dsk_ rc serialno part_fs part_lb logical_blk_size
   dsize="" # device size
 
-  if ! is_supported_dev "$p"; then
+  if ! is_supported_dev "$p" && ! [[ "$p" =~ ^mapper/ ]] && [ ! -b "/dev/$p" ]; then
     DEV_MODEL="NOT_SUPPORTED_DEV"
     return 1
   fi
   
-  if is_partition "$p"; then
+  if is_partition "$p" || [[ "$p" =~ ^mapper/ ]]; then
     # Partition 
     
     # First check if swap/extended one. If so, skip it.
@@ -5157,7 +5157,8 @@ get_disk_or_part_hardware_info() {
     # exfat
     # 0x7
 
-    part_type="$(jq -r "[ .[] | select(.name == \"$p\") ] | (if length > 1 then (map(select(.type == \"part\"))[0] // .[0]) else .[0] end) | .type, .fstype, .parttype" $hwinfo_json_f 2>/dev/null)"
+    local p_base="$(basename "$p")"
+    part_type="$(jq -r --arg p "$p" --arg pb "$p_base" '[ .[] | select(.name == $p or .name == $pb) ] | (if length > 1 then (map(select(.type == "part"))[0] // .[0]) else .[0] end) | .type, .fstype, .parttype' $hwinfo_json_f 2>/dev/null)"
     rc=$?
     # The return "8" means return "continue" (8 characters). 
     # Here this function is extracted from a loop.
@@ -5179,10 +5180,11 @@ get_disk_or_part_hardware_info() {
     fi
 
     dsk_="$(get_diskname "$p")" # sda1 -> sda
+    local d_base="$(basename "$dsk_")"
     local p_meta
-    p_meta="$(jq -r --arg p "$p" --arg d "$dsk_" '
-      ( [ .[] | select(.name == $p) ] | (if length > 1 then (map(select(.type == "part"))[0] // .[0]) else .[0] end) ) as $part |
-      ( ( .[] | select(.name == $d) ) // {} ) as $disk |
+    p_meta="$(jq -r --arg p "$p" --arg pb "$p_base" --arg d "$dsk_" --arg db "$d_base" '
+      ( [ .[] | select(.name == $p or .name == $pb) ] | (if length > 1 then (map(select(.type == "part"))[0] // .[0]) else .[0] end) ) as $part |
+      ( ( .[] | select(.name == $d or .name == $db) ) // {} ) as $disk |
       [
         ($part.size // "No_size"),
         ($part.fstype // "No_file_system"),
@@ -5203,6 +5205,23 @@ get_disk_or_part_hardware_info() {
     part_lb="${part_lb:-No_label}"
     id_path_tag="${id_path_tag:-No_ID_path}"
     serialno="${serialno:-No_serial_no}"
+
+    [ "$dsize" = "No_size" -o -z "$dsize" ] && dsize="$(LC_ALL=C ocs-get-dev-info "/dev/$p" size 2>/dev/null)"
+    [ "$part_fs" = "No_file_system" -o -z "$part_fs" ] && part_fs="$(LC_ALL=C ocs-get-dev-info "/dev/$p" filesystem 2>/dev/null)"
+    [ "$part_lb" = "No_label" -o -z "$part_lb" ] && part_lb="$(LC_ALL=C ocs-get-dev-info "/dev/$p" label 2>/dev/null)"
+    if [ "$dmodel" = "No_disk_model" -o -z "$dmodel" ]; then
+      if [[ "$p" =~ ^mapper/ ]]; then
+        local dev_t
+        dev_t="$(LC_ALL=C ocs-get-dev-info "/dev/$p" type 2>/dev/null)"
+        case "$dev_t" in
+          lvm)   dmodel="LVM_Logical_Volume" ;;
+          crypt) dmodel="LUKS_Device" ;;
+          *)     dmodel="Device_Mapper" ;;
+        esac
+      elif [[ "$p" =~ ^md ]]; then
+        dmodel="Linux_Software_RAID"
+      fi
+    fi
 
     # Put them together
     DEV_MODEL="${dsize}|${part_fs}|In_${dmodel}|${part_lb}|${id_path_tag}|${serialno}"
@@ -5231,6 +5250,12 @@ get_disk_or_part_hardware_info() {
     dmodel="${dmodel:-No_Model}"
     id_path_tag="${id_path_tag:-No_ID_path}"
     serialno="${serialno:-No_disk_serial_no}"
+
+    if [ "$dmodel" = "No_Model" -o -z "$dmodel" ]; then
+      if [[ "$p" =~ ^md ]]; then
+        dmodel="Linux_Software_RAID"
+      fi
+    fi
 
     # File system. It might be disk block device with file system.
     [ -n "$part_fs" ] && dsize="${dsize}|${part_fs}"
@@ -5432,14 +5457,89 @@ get_input_dev_name() {
 	      hd_with_fs_list="$hd_with_fs_list $ih"
             fi
           done
-	  dev_list="$dev_list_kept $hd_with_fs_list"
+
+          # 1. Discover unmounted MDRAID arrays with filesystems or crypto_LUKS
+          local md_list=""
+          if [ -f /proc/mdstat ]; then
+            md_list="$(awk '/^md/ {print $1}' /proc/mdstat 2>/dev/null)"
+          fi
+          for imd in $md_list; do
+            # Skip if mounted
+            if grep -qE "^/dev/${imd}(p[0-9]+)?[[:space:]]" /proc/mounts 2>/dev/null; then
+              continue
+            fi
+            # Skip if excluded
+            for dex in $dev_to_be_exclude; do
+              [ "$dex" = "$imd" -o "$dex" = "/dev/$imd" ] && continue 2
+            done
+            # Skip if partitioned into sub-partitions (sub-partitions are detected separately)
+            if grep -qE " ${imd}p[1-9][0-9]*$" /proc/partitions 2>/dev/null; then
+              continue
+            fi
+            local md_fs
+            md_fs="$(jq -r --arg d "$imd" '.[] | select(.name == $d) | .fstype' "$blk_info_f" 2>/dev/null)"
+            [ -z "$md_fs" ] && md_fs="$(LC_ALL=C ocs-get-dev-info "/dev/$imd" filesystem 2>/dev/null)"
+            if [ -n "$md_fs" -a "$md_fs" != "LVM2_member" -a "$md_fs" != "linux_raid_member" -a "$md_fs" != "swap" ]; then
+              hd_with_fs_list="$hd_with_fs_list $imd"
+            fi
+          done
+
+          # 2. Discover unmounted LVM Logical Volumes with filesystems or crypto_LUKS
+          local lvs_list=""
+          if type lvs &>/dev/null; then
+            lvs_list="$(LC_ALL=C lvs --noheadings -o lv_path,segtype 2>/dev/null | awk '$2 !~ /thin-pool/ {print $1}')"
+          fi
+          if [ -z "$lvs_list" ] && type lsblk &>/dev/null; then
+            lvs_list="$(LC_ALL=C lsblk -lnpo PATH,TYPE -e 1,7,11 2>/dev/null | awk '$2=="lvm" {print $1}')"
+          fi
+          for ilv in $lvs_list; do
+            local canonical_lv
+            canonical_lv="$(readlink -f "$ilv" 2>/dev/null || echo "$ilv")"
+            if grep -qE "^($ilv|$canonical_lv)[[:space:]]" /proc/mounts 2>/dev/null; then
+              continue
+            fi
+            for dex in $dev_to_be_exclude; do
+              [ "$dex" = "$ilv" -o "$dex" = "${ilv#/dev/}" ] && continue 2
+            done
+            local lv_fs
+            lv_fs="$(LC_ALL=C ocs-get-dev-info "$ilv" filesystem 2>/dev/null)"
+            if [ -n "$lv_fs" -a "$lv_fs" != "LVM2_member" -a "$lv_fs" != "swap" ]; then
+              local rel_lv="${ilv#/dev/}"
+              hd_with_fs_list="$hd_with_fs_list $rel_lv"
+            fi
+          done
+
+          # 3. Discover unmounted decrypted LUKS / dm-crypt devices
+          local crypt_list=""
+          if type lsblk &>/dev/null; then
+            crypt_list="$(LC_ALL=C lsblk -lnpo PATH,TYPE -e 1,7,11 2>/dev/null | awk '$2=="crypt" {print $1}')"
+          fi
+          for icr in $crypt_list; do
+            local canonical_cr
+            canonical_cr="$(readlink -f "$icr" 2>/dev/null || echo "$icr")"
+            if grep -qE "^($icr|$canonical_cr)[[:space:]]" /proc/mounts 2>/dev/null; then
+              continue
+            fi
+            for dex in $dev_to_be_exclude; do
+              [ "$dex" = "$icr" -o "$dex" = "${icr#/dev/}" ] && continue 2
+            done
+            local cr_fs
+            cr_fs="$(LC_ALL=C ocs-get-dev-info "$icr" filesystem 2>/dev/null)"
+            if [ -n "$cr_fs" -a "$cr_fs" != "swap" ]; then
+              local rel_cr="${icr#/dev/}"
+              hd_with_fs_list="$hd_with_fs_list $rel_cr"
+            fi
+          done
+
+	  dev_list="$(printf "%s\n" $dev_list_kept $hd_with_fs_list | sort -u | tr '\n' ' ' | xargs)"
         fi
 	echo -n "Finding partitions"
         for p in $dev_list; do
           echo -n "."
           # skip swap and extended partition
-          part_meta="$(jq -r --arg p "$p" '
-            ( [ .[] | select(.name == $p) ] | (if length > 1 then (map(select(.type == "part"))[0] // .[0]) else .[0] end) ) as $part |
+          local p_base="$(basename "$p")"
+          part_meta="$(jq -r --arg p "$p" --arg pb "$p_base" '
+            ( [ .[] | select(.name == $p or .name == $pb) ] | (if length > 1 then (map(select(.type == "part"))[0] // .[0]) else .[0] end) ) as $part |
             [ ($part.type // ""), ($part.fstype // ""), ($part.parttype // "") ] | join("\u001f")
           ' "$blk_info_f" 2>/dev/null)"
           IFS=$'\x1f' read -r ptype pfstype pparttype <<< "$part_meta"

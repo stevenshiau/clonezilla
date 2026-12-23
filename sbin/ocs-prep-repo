@@ -48,6 +48,11 @@ do_mount_local_dev() {
      ocs-mdraid-start
    fi
 
+   # Start LVM2 devices so that Volume Groups and Logical Volumes can be detected and used as repository
+   if type ocs-lvm2-start &>/dev/null; then
+     ocs-lvm2-start
+   fi
+
    if [ "$ocs_prompt_mode" = "tui" ]; then
      $DIA --title "$msg_nchc_free_software_labs" --clear \
           --msgbox "$msg_prompt_for_insert_USB_dev_if_necessary" 0 0
@@ -200,6 +205,29 @@ do_mount_local_dev() {
                mapped_part_fs="$(LANG=C ocs-get-dev-info /dev/mapper/ocs_reporoot_luks filesystem)"
                echo "Decrypted filesystem inside /dev/mapper/ocs_reporoot_luks: $mapped_part_fs"
                case "$mapped_part_fs" in
+                 LVM2_member|lvm2_member|lvm|LVM)
+                   echo "LVM physical volume detected inside decrypted LUKS device. Activating LVM volume groups..."
+                   if type ocs-lvm2-start &>/dev/null; then
+                     ocs-lvm2-start
+                   fi
+                   echo "Please select the Logical Volume to mount as $ocsroot..."
+                   ANS_TMP_LV=`mktemp /tmp/ocs_ans_lv.XXXXXX`
+                   get_input_dev_name -d $ANS_TMP_LV partition menu yes "$msg_device_to_mount_as_ocsroot_do_not_mount_target_dev\n$msg_linux_parts_MS_mapping"
+                   target_lv="$(cat $ANS_TMP_LV | tr -d \")"
+                   rm -f $ANS_TMP_LV
+                   if [ -n "$target_lv" ]; then
+                     lv_fs="$(LANG=C ocs-get-dev-info /dev/$target_lv filesystem)"
+                     echo "Mounting /dev/$target_lv ($lv_fs) as $ocsroot..."
+                     case "$lv_fs" in
+                       ntfs) mount_ntfs_partition /dev/$target_lv $ocsroot "$ocsroot_def_mnt_opt" ;;
+                       hfsplus) LC_ALL=C mount -t hfsplus -o force,$ocsroot_def_mnt_opt /dev/$target_lv $ocsroot ;;
+                       *) LC_ALL=C mount -t auto -o $ocsroot_def_mnt_opt /dev/$target_lv $ocsroot ;;
+                     esac
+                     rc=$?
+                   else
+                     rc=1
+                   fi
+                   ;;
                  ntfs)
                    mount_ntfs_partition /dev/mapper/ocs_reporoot_luks $ocsroot "$ocsroot_def_mnt_opt"
                    rc=$?
@@ -1252,6 +1280,11 @@ get_ocsroot_resource() {
   # Ensure MDRAID devices are started so that any array is assembled
   if type ocs-mdraid-start &>/dev/null; then
     ocs-mdraid-start
+  fi
+
+  # Ensure LVM2 devices are started so that Volume Groups and Logical Volumes are activated
+  if type ocs-lvm2-start &>/dev/null; then
+    ocs-lvm2-start
   fi
 
   if [ -z "$ocsroot_src" ]; then
