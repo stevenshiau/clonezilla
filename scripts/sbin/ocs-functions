@@ -19655,8 +19655,9 @@ enable_source_dev_armour() {
   # Architecture:
   # 1. Native MDRAID read-only: Array switched to mdadm --readonly first so kernel RAID
   #    driver does not write superblocks, resync, or flag members faulty.
-  # 2. Native LVM read-only: Volume Groups activated with vgchange -a y -r or LVs switched
-  #    to read-only so Device Mapper tables enforce read-only semantics cleanly.
+  # 2. LVM volume protection: Volume Groups and their Logical Volumes are identified so
+  #    kernel block layer read-only mode (blockdev --setro) is applied cleanly without
+  #    modifying on-disk metadata.
   # 3. Multipath expansion: Automatically includes all underlying paths for aggregate multipath devices.
   # 4. Device hierarchy traversal: Queries sysfs holders and slaves to protect layered devices.
   # 5. eMMC boot protection: Enforces hardware write-protection (force_ro=1).
@@ -19724,8 +19725,8 @@ enable_source_dev_armour() {
   fi
 
   # Step 2: LVM Volumes
-  # If any source device is an LVM PV, activate or enforce read-only mode
-  if type pvs &>/dev/null && type vgchange &>/dev/null; then
+  # If any source device is an LVM PV, collect LVs to enforce read-only mode via blockdev --setro
+  if type pvs &>/dev/null; then
     for idev in $dev_list; do
       idev="${idev#/dev/}"
       pv_cand_list=""
@@ -19743,8 +19744,6 @@ enable_source_dev_armour() {
     vgs_list="$(echo $vgs_list | tr ' ' '\n' | sort -u)"
     for vg in $vgs_list; do
       echo "  Enforcing read-only mode for LVM Volume Group $vg..." | tee --append ${OCS_LOGFILE}
-      vgchange -a y -r "$vg" >/dev/null 2>&1 || lvchange -p r "/dev/$vg"/* >/dev/null 2>&1 || true
-      echo "LVM_VG $vg" >> "$OCS_SRC_RO_STATE_FILE"
       if type lvs &>/dev/null; then
         for lv in $(LC_ALL=C lvs --noheadings -o lv_path "$vg" 2>/dev/null | tr -d ' '); do
           blk_devs="$blk_devs $lv"

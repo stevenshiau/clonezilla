@@ -329,13 +329,21 @@ esac
 EOF
   chmod +x "$MOCK_BIN/pvs"
 
-  # Mock vgchange
+  # Mock vgchange - should NOT be called to modify metadata or permissions
   cat <<EOF > "$MOCK_BIN/vgchange"
 #!/bin/bash
 echo "vgchange \$*" >> "$CALL_LOG"
 exit 0
 EOF
   chmod +x "$MOCK_BIN/vgchange"
+
+  # Mock lvchange - should NOT be called with -p r to modify metadata or permissions
+  cat <<EOF > "$MOCK_BIN/lvchange"
+#!/bin/bash
+echo "lvchange \$*" >> "$CALL_LOG"
+exit 0
+EOF
+  chmod +x "$MOCK_BIN/lvchange"
 
   # Mock lvs
   cat <<'EOF' > "$MOCK_BIN/lvs"
@@ -357,10 +365,15 @@ EOF
 
   enable_source_dev_armour "sda"
 
-  # Verify vgchange was called with read-only flag (-r)
-  if ! grep -q "vgchange -a y -r vg_data" "$CALL_LOG"; then
-    echo "FAIL: Expected vgchange -a y -r vg_data in log, got:"
-    cat "$CALL_LOG"
+  # Verify lvchange -p r was NOT called (which would permanently set source LVM on-disk metadata to read-only)
+  if grep -q "lvchange -p r" "$CALL_LOG"; then
+    echo "FAIL: lvchange -p r must NOT be called as it permanently alters on-disk LVM metadata to read-only"
+    exit 1
+  fi
+
+  # Verify vgchange was NOT called with invalid or metadata-modifying read-only flags
+  if grep -q "vgchange -a y -r" "$CALL_LOG"; then
+    echo "FAIL: vgchange -a y -r must NOT be called"
     exit 1
   fi
 
@@ -377,7 +390,7 @@ EOF
     exit 1
   fi
 
-  echo "  PASS: LVM native read-only coordination verified."
+  echo "  PASS: LVM block layer read-only coordination verified without on-disk metadata modification."
 )
 
 # -----------------------------------------------------------------------------
