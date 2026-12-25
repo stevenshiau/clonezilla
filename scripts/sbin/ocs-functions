@@ -14968,8 +14968,18 @@ is_block_device_with_fs() {
   local fs_
   [ -z "$dev_" ] && return 1
   is_reserved_dev_name "$dev_" && return 1
+  
   # A bare block device without partitions, e.g., /dev/sda, but with file system
   # However, here dev_ can be /dev/sda1, too.
+  if [ "$dev_" = "$(get_diskname $dev_)" ]; then
+    # It is a whole disk. If it has partitions, it cannot be a bare block device with a file system.
+    local part_count
+    part_count="$(LC_ALL=C lsblk -l -n -o TYPE /dev/$dev_ 2>/dev/null | grep -Ew "^part" | wc -l)"
+    if [ "$part_count" -gt 0 ]; then
+      return 1
+    fi
+  fi
+
   # //NOTE// If it's LVM, then the fs is "LVM2_member" got from ocs-get-dev-info -> it's not a file system.
   fs_="$(ocs-get-dev-info /dev/$dev_ fs 2>/dev/null)"
   if [ -n "$fs_" -a "$fs_" != "LVM2_member" ]; then

@@ -106,6 +106,52 @@ for r_name in $ocs_reserved_dev_name; do
 done
 echo "PASS: is_block_device_with_fs correctly rejects reserved names."
 
+echo "Test 3b: is_block_device_with_fs returns 1 for partitioned disks even if fs is reported..."
+cat <<'EOF' > "$MOCK_BIN/lsblk"
+#!/bin/bash
+if [[ "$*" == *"-o TYPE /dev/nvme0n1"* ]]; then
+  echo "disk"
+  echo "part"
+  echo "part"
+elif [[ "$*" == *"-o TYPE /dev/sda"* ]]; then
+  echo "disk"
+fi
+EOF
+chmod +x "$MOCK_BIN/lsblk"
+
+cat <<'EOF' > "$MOCK_BIN/ocs-get-dev-info"
+#!/bin/bash
+echo "swap"
+EOF
+chmod +x "$MOCK_BIN/ocs-get-dev-info"
+
+if is_block_device_with_fs "/dev/nvme0n1"; then
+  echo "FAIL: is_block_device_with_fs returned 0 for partitioned disk /dev/nvme0n1!"
+  exit 1
+fi
+if ! is_block_device_with_fs "/dev/nvme0n1p1"; then
+  echo "FAIL: is_block_device_with_fs returned 1 for partition /dev/nvme0n1p1 with swap!"
+  exit 1
+fi
+if ! is_block_device_with_fs "/dev/sda"; then
+  echo "FAIL: is_block_device_with_fs returned 1 for unpartitioned disk /dev/sda with fs!"
+  exit 1
+fi
+rm -f "$MOCK_BIN/ocs-get-dev-info"
+# Restore mock lsblk
+cat <<'EOF' > "$MOCK_BIN/lsblk"
+#!/bin/bash
+echo "lsblk $*" >> "$CALL_STATE_FILE"
+for arg in "$@"; do
+  if [ "$arg" = "ask_user" ] || [ "$arg" = "auto" ] || [ "$arg" = "all" ]; then
+    echo "lsblk: $arg: No such file or directory" >&2
+    exit 32
+  fi
+done
+EOF
+chmod +x "$MOCK_BIN/lsblk"
+echo "PASS: is_block_device_with_fs correctly differentiates partitioned disks from bare disks/partitions."
+
 echo "Test 4: format_dev_name_with_leading_dev normalization..."
 formatted_out="$(format_dev_name_with_leading_dev "sda" "ask_user" "/dev/auto" "nvme0n1")"
 expected_out="/dev/sda ask_user auto /dev/nvme0n1"
