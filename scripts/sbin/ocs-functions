@@ -5087,6 +5087,28 @@ get_disk_serial_no() {
     serialno="$(LC_ALL=C udevadm info -q env -n /dev/${dsk_} | grep "${want_}=" | sed -e "s/${want_}=//g" | tr -s " " "_")"
   fi
   if [ -z "$serialno" ]; then
+    local c_dev="$(readlink -f "/dev/$dsk_" 2>/dev/null || echo "/dev/$dsk_")"
+    local kname="$(basename "$c_dev")"
+    if [ -d "/sys/block/$kname/slaves" ]; then
+      local curr_s="$kname"
+      local s_depth=0
+      while [ "$s_depth" -lt 5 ]; do
+        local s_next
+        s_next="$(ls "/sys/block/$curr_s/slaves" 2>/dev/null | head -n 1)"
+        [ -z "$s_next" ] && break
+        curr_s="$s_next"
+        if [[ "$curr_s" != dm-* && "$curr_s" != md* ]]; then
+          local s_dsk="$(get_diskname "$curr_s")"
+          if type udevadm &>/dev/null; then
+            serialno="$(LC_ALL=C udevadm info -q env -n "/dev/$s_dsk" 2>/dev/null | grep "${want_}=" | sed -e "s/${want_}=//g" | tr -s " " "_")"
+          fi
+          break
+        fi
+        s_depth=$((s_depth + 1))
+      done
+    fi
+  fi
+  if [ -z "$serialno" ]; then
     # lrwxrwxrwx 1 root root   9 2009-01-23 20:18 ata-ST3160815AS-6RX1880B -> ../../sda
     serialno="$(LC_ALL=C find /dev/disk/by-id/ -lname "*${dsk_}" -print 2>/dev/null | sort | uniq | head -n 1 | xargs basename 2>/dev/null)"
   fi
@@ -5109,12 +5131,24 @@ get_disk_or_part_hardware_info() {
   local dsize x dsk_ rc serialno part_fs part_lb logical_blk_size
   dsize="" # device size
 
-  if ! is_supported_dev "$p" && ! [[ "$p" =~ ^mapper/ ]] && [ ! -b "/dev/$p" ]; then
+  local c_dev="$(readlink -f "/dev/$p" 2>/dev/null || echo "/dev/$p")"
+  local dm_kname="$(basename "$c_dev")"
+  local dm_name=""
+  if [ -f "/sys/block/$dm_kname/dm/name" ]; then
+    dm_name="$(cat "/sys/block/$dm_kname/dm/name" 2>/dev/null)"
+  elif [ -e "/dev/mapper/$(to_filename "${p#/dev/}")" ]; then
+    dm_name="$(to_filename "${p#/dev/}")"
+  elif [[ "$p" =~ ^mapper/ ]]; then
+    dm_name="${p#mapper/}"
+  fi
+  [ -z "$dm_name" ] && dm_name="$(to_filename "${p#/dev/}")"
+
+  if ! is_supported_dev "$p" && ! [[ "$p" =~ ^mapper/ ]] && ! [[ "$p" =~ / ]] && [ ! -b "/dev/$p" -a ! -b "$c_dev" ]; then
     DEV_MODEL="NOT_SUPPORTED_DEV"
     return 1
   fi
   
-  if is_partition "$p" || [[ "$p" =~ ^mapper/ ]]; then
+  if is_partition "$p" || [[ "$p" =~ ^mapper/ ]] || [[ "$p" =~ / ]] || [ -b "/dev/$p" -a "$dm_kname" = "dm-"* ]; then
     # Partition 
     
     # First check if swap/extended one. If so, skip it.
@@ -5157,8 +5191,25 @@ get_disk_or_part_hardware_info() {
     # exfat
     # 0x7
 
+    local parent_dsk=""
+    if [ -d "/sys/block/$dm_kname/slaves" ]; then
+      local curr_k="$dm_kname"
+      local s_depth=0
+      while [ "$s_depth" -lt 5 ]; do
+        local s_next
+        s_next="$(ls "/sys/block/$curr_k/slaves" 2>/dev/null | head -n 1)"
+        [ -z "$s_next" ] && break
+        curr_k="$s_next"
+        if [[ "$curr_k" != dm-* && "$curr_k" != md* ]]; then
+          parent_dsk="$(get_diskname "$curr_k")"
+          break
+        fi
+        s_depth=$((s_depth + 1))
+      done
+    fi
+
     local p_base="$(basename "$p")"
-    part_type="$(jq -r --arg p "$p" --arg pb "$p_base" '[ .[] | select(.name == $p or .name == $pb) ] | (if length > 1 then (map(select(.type == "part"))[0] // .[0]) else .[0] end) | .type, .fstype, .parttype' $hwinfo_json_f 2>/dev/null)"
+    part_type="$(jq -r --arg p "$p" --arg pb "$p_base" --arg dm "$dm_name" '[ .[] | select(.name == $p or .name == $pb or ($dm != "" and .name == $dm)) ] | (if length > 1 then (map(select(.type == "part"))[0] // .[0]) else .[0] end) | .type, .fstype, .parttype' $hwinfo_json_f 2>/dev/null)"
     rc=$?
     # The return "8" means return "continue" (8 characters). 
     # Here this function is extracted from a loop.
@@ -5182,16 +5233,16 @@ get_disk_or_part_hardware_info() {
     dsk_="$(get_diskname "$p")" # sda1 -> sda
     local d_base="$(basename "$dsk_")"
     local p_meta
-    p_meta="$(jq -r --arg p "$p" --arg pb "$p_base" --arg d "$dsk_" --arg db "$d_base" '
-      ( [ .[] | select(.name == $p or .name == $pb) ] | (if length > 1 then (map(select(.type == "part"))[0] // .[0]) else .[0] end) ) as $part |
-      ( ( .[] | select(.name == $d or .name == $db) ) // {} ) as $disk |
+    p_meta="$(jq -r --arg p "$p" --arg pb "$p_base" --arg dm "$dm_name" --arg d "$dsk_" --arg db "$d_base" --arg pd "$parent_dsk" '
+      ( [ .[] | select(.name == $p or .name == $pb or ($dm != "" and .name == $dm)) ] | (if length > 1 then (map(select(.type == "part"))[0] // .[0]) else .[0] end) ) as $part |
+      ( ( .[] | select(.name == $d or .name == $db or ($pd != "" and .name == $pd)) ) // {} ) as $disk |
       [
         ($part.size // "No_size"),
         ($part.fstype // "No_file_system"),
         ($disk.model // "No_disk_model"),
         ($part.label // "No_label"),
-        ($disk.id_path_tag // "No_ID_path"),
-        ($disk.serial // "No_serial_no")
+        (if $part.type != "part" then ($disk.id_path_tag // $part.id_path_tag // "No_ID_path") else ($disk.id_path_tag // "No_ID_path") end),
+        (if $part.type != "part" then ($disk.serial // $part.serial // "No_serial_no") else ($disk.serial // "No_serial_no") end)
       ] | join("\u001f")
     ' "$hwinfo_json_f" 2>/dev/null)"
     rc=$?
@@ -5206,22 +5257,51 @@ get_disk_or_part_hardware_info() {
     id_path_tag="${id_path_tag:-No_ID_path}"
     serialno="${serialno:-No_serial_no}"
 
+    # Identify virtual device types (LVM, LUKS, MDRAID)
+    local is_lvm="no"
+    local is_crypt="no"
+    local is_md="no"
+
+    if [[ "$p" =~ ^md ]] || [[ "$dm_kname" =~ ^md ]]; then
+      is_md="yes"
+    elif [ -f "/sys/block/$dm_kname/dm/uuid" ] && grep -qi "^CRYPT-" "/sys/block/$dm_kname/dm/uuid" 2>/dev/null; then
+      is_crypt="yes"
+    elif [ -f "/sys/block/$dm_kname/dm/uuid" ] && grep -qi "^LVM-" "/sys/block/$dm_kname/dm/uuid" 2>/dev/null; then
+      is_lvm="yes"
+    elif [[ "$part_type" == *"crypt"* ]] || [ -n "$(LC_ALL=C ocs-get-dev-info "/dev/$p" type 2>/dev/null | grep -iw crypt)" ]; then
+      is_crypt="yes"
+    elif [[ "$part_type" == *"lvm"* ]] || [ -n "$(LC_ALL=C ocs-get-dev-info "/dev/$p" type 2>/dev/null | grep -iw lvm)" ]; then
+      is_lvm="yes"
+    elif [[ "$p" =~ ^mapper/ ]] || [[ "$p" =~ / ]]; then
+      local dev_t
+      dev_t="$(LC_ALL=C ocs-get-dev-info "/dev/$p" type 2>/dev/null)"
+      case "$dev_t" in
+        crypt) is_crypt="yes" ;;
+        lvm)   is_lvm="yes" ;;
+        *)     is_lvm="yes" ;;
+      esac
+    fi
+
+    if [ "$is_lvm" = "yes" ]; then
+      dmodel="LVM_Logical_Volume"
+    elif [ "$is_crypt" = "yes" ]; then
+      dmodel="LUKS_Device"
+    elif [ "$is_md" = "yes" ]; then
+      dmodel="Linux_Software_RAID"
+    fi
+
     [ "$dsize" = "No_size" -o -z "$dsize" ] && dsize="$(LC_ALL=C ocs-get-dev-info "/dev/$p" size 2>/dev/null)"
     [ "$part_fs" = "No_file_system" -o -z "$part_fs" ] && part_fs="$(LC_ALL=C ocs-get-dev-info "/dev/$p" filesystem 2>/dev/null)"
     [ "$part_lb" = "No_label" -o -z "$part_lb" ] && part_lb="$(LC_ALL=C ocs-get-dev-info "/dev/$p" label 2>/dev/null)"
-    if [ "$dmodel" = "No_disk_model" -o -z "$dmodel" ]; then
-      if [[ "$p" =~ ^mapper/ ]]; then
-        local dev_t
-        dev_t="$(LC_ALL=C ocs-get-dev-info "/dev/$p" type 2>/dev/null)"
-        case "$dev_t" in
-          lvm)   dmodel="LVM_Logical_Volume" ;;
-          crypt) dmodel="LUKS_Device" ;;
-          *)     dmodel="Device_Mapper" ;;
-        esac
-      elif [[ "$p" =~ ^md ]]; then
-        dmodel="Linux_Software_RAID"
-      fi
-    fi
+    [ "$id_path_tag" = "No_ID_path" -o -z "$id_path_tag" ] && id_path_tag="$(LC_ALL=C ocs-get-dev-info "/dev/$p" id_path 2>/dev/null)"
+    [ "$serialno" = "No_serial_no" -o -z "$serialno" ] && serialno="$(LC_ALL=C ocs-get-dev-info "/dev/$p" serialno 2>/dev/null)"
+
+    dsize="${dsize:-No_size}"
+    part_fs="${part_fs:-No_file_system}"
+    dmodel="${dmodel:-No_disk_model}"
+    part_lb="${part_lb:-No_label}"
+    id_path_tag="${id_path_tag:-No_ID_path}"
+    serialno="${serialno:-No_serial_no}"
 
     # Put them together
     DEV_MODEL="${dsize}|${part_fs}|In_${dmodel}|${part_lb}|${id_path_tag}|${serialno}"

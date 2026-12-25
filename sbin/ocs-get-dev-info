@@ -95,20 +95,32 @@ _gather_all_info() {
   local device="$1"
   local assignments
 
+  local canonical_device="$(readlink -f "$device" 2>/dev/null || echo "$device")"
+  local dm_kname="$(basename "$canonical_device")"
+  local mapper_device=""
+  if [ -f "/sys/block/$dm_kname/dm/name" ]; then
+    mapper_device="/dev/mapper/$(cat "/sys/block/$dm_kname/dm/name" 2>/dev/null)"
+  elif [ -e "/dev/mapper/$(to_filename "${device#/dev/}")" ]; then
+    mapper_device="/dev/mapper/$(to_filename "${device#/dev/}")"
+  fi
+
   # 1. Use jq to get info from lsblk.
   assignments=$(lsblk -p --json -o NAME,SIZE,TYPE,FSTYPE,UUID,PARTUUID,PTUUID,PARTLABEL,LABEL,MODEL,PARTTYPE "$device" 2>/dev/null |
-    jq -r '
-      .. | objects | select(.name == "'"$device"'") |
-      "info_size=\((.size // "") | @sh); " +
-      "info_type=\((.type // "") | @sh); " +
-      "info_fstype=\((.fstype // "") | @sh); " +
-      "info_uuid=\((.uuid // "") | @sh); " +
-      "info_partuuid=\((.partuuid // "") | @sh); " +
-      "info_ptuuid=\((.ptuuid // "") | @sh); " +
-      "info_partlabel=\((.partlabel // "") | @sh); " +
-      "info_label=\((.label // "") | @sh); " +
-      "info_model=\((.model // "") | @sh); " +
-      "info_parttype=\((.parttype // "") | @sh); "
+    jq -r --arg dev "$device" --arg cdev "$canonical_device" --arg mdev "$mapper_device" '
+      ( [ .. | objects | select(has("name") and has("size")) | select(.name == $dev or .name == $cdev or ( $mdev != "" and .name == $mdev )) ] | .[0] ) //
+      ( [ .. | objects | select(has("name") and has("size")) ] | .[0] ) |
+      if . != null then
+        "info_size=\((.size // "") | @sh); " +
+        "info_type=\((.type // "") | @sh); " +
+        "info_fstype=\((.fstype // "") | @sh); " +
+        "info_uuid=\((.uuid // "") | @sh); " +
+        "info_partuuid=\((.partuuid // "") | @sh); " +
+        "info_ptuuid=\((.ptuuid // "") | @sh); " +
+        "info_partlabel=\((.partlabel // "") | @sh); " +
+        "info_label=\((.label // "") | @sh); " +
+        "info_model=\((.model // "") | @sh); " +
+        "info_parttype=\((.parttype // "") | @sh); "
+      else "" end
     ')
 
   if [[ -n "$assignments" ]]; then
@@ -116,14 +128,40 @@ _gather_all_info() {
     eval "$assignments"
   fi
 
+  [ -z "$info_size" ] && info_size="$(LC_ALL=C lsblk -ln -o SIZE "$device" 2>/dev/null | head -n 1 | xargs)"
+  [ -z "$info_type" ] && info_type="$(LC_ALL=C lsblk -ln -o TYPE "$device" 2>/dev/null | head -n 1 | xargs)"
+  [ -z "$info_fstype" ] && info_fstype="$(LC_ALL=C lsblk -ln -o FSTYPE "$device" 2>/dev/null | head -n 1 | xargs)"
+  [ -z "$info_label" ] && info_label="$(LC_ALL=C lsblk -ln -o LABEL "$device" 2>/dev/null | head -n 1 | xargs)"
+
   # 2. Get serial numbers specifically from udevadm for the parent disk.
   local parent_disk="/dev/$(get_diskname "$device")"
+  if [ -d "/sys/block/$dm_kname/slaves" ]; then
+    local slave_curr="$dm_kname"
+    local s_depth=0
+    while [ "$s_depth" -lt 5 ]; do
+      local s_next
+      s_next="$(ls "/sys/block/$slave_curr/slaves" 2>/dev/null | head -n 1)"
+      [ -z "$s_next" ] && break
+      slave_curr="$s_next"
+      if [[ "$slave_curr" != dm-* && "$slave_curr" != md* ]]; then
+        parent_disk="/dev/$(get_diskname "$slave_curr")"
+        break
+      fi
+      s_depth=$((s_depth + 1))
+    done
+  fi
   local udev_output
   udev_output=$(udevadm info -q env -n "$parent_disk" 2>/dev/null)
   local info_serial_short
   info_serial_short=$(echo "$udev_output" | grep '^ID_SERIAL_SHORT=' | cut -d= -f2-)
   local info_serial_long
   info_serial_long=$(echo "$udev_output" | grep '^ID_SERIAL=' | cut -d= -f2-)
+  local info_id_path
+  info_id_path=$(echo "$udev_output" | grep '^ID_PATH_TAG=' | cut -d= -f2-)
+  [ -z "$info_id_path" ] && info_id_path=$(echo "$udev_output" | grep '^ID_PATH=' | cut -d= -f2-)
+  if [ -z "$info_model" ]; then
+    info_model=$(echo "$udev_output" | grep '^ID_MODEL=' | cut -d= -f2-)
+  fi
 
   # 3. Refine filesystem type.
   local final_fs
@@ -152,6 +190,7 @@ _gather_all_info() {
   echo "_dev_partlabel='${info_partlabel//\'/\'\\\'\'}'"
   echo "_dev_label='${info_label//\'/\'\\\'\'}'"
   echo "_dev_model='${info_model//\'/\'\\\'\'}'"
+  echo "_dev_id_path='${info_id_path//\'/\'\\\'\'}'"
   echo "_dev_parttype='${info_parttype//\'/\'\\\'\'}'"
   echo "_dev_serial_short='${info_serial_short//\'/\'\\\'\'}'"
   echo "_dev_serial_long='${info_serial_long//\'/\'\\\'\'}'"
@@ -196,6 +235,8 @@ for wanted in $request; do
         parted -s "$part" unit "$unit" print | grep -m 1 -E "^Disk " | awk '{print $3}'
       else echo "$_dev_size"; fi ;;
     type) if [[ "$_dev_filesystem" == "swap" ]]; then echo "swap"; else echo "$_dev_type"; fi ;;
+    model|MODEL) echo "$_dev_model" ;;
+    id_path|ID_PATH) echo "$_dev_id_path" ;;
     UUID|uuid) echo "$_dev_uuid" ;;
     PTUUID|ptuuid) echo "$_dev_ptuuid" ;;
     PARTUUID|partuuid) echo "$_dev_partuuid" ;;

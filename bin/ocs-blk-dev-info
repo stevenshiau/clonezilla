@@ -41,12 +41,51 @@ echo "$lsblk_output" | jq -c '.blockdevices[]' | while IFS= read -r device_json;
     name=$(echo "$device_json" | jq -r '.name')
     dev_type=$(echo "$device_json" | jq -r '.type')
     dev_path="/dev/$name"
+    [ ! -e "$dev_path" -a -e "/dev/mapper/$name" ] && dev_path="/dev/mapper/$name"
 
     # Query udevadm for ID_PATH_TAG
     id_path_tag=$(udevadm info --query=property --name="$dev_path" 2>/dev/null | grep '^ID_PATH_TAG=' | cut -d'=' -f2)
 
+    # If ID_PATH_TAG is empty and device has slaves (e.g. LVM, MDRAID, LUKS), trace to physical disk
+    if [ -z "$id_path_tag" ] && [ -d "/sys/block/$name/slaves" ]; then
+        slave_curr="$name"
+        s_depth=0
+        while [ "$s_depth" -lt 5 ]; do
+            s_next=$(ls "/sys/block/$slave_curr/slaves" 2>/dev/null | head -n 1)
+            [ -z "$s_next" ] && break
+            slave_curr="$s_next"
+            if [[ "$slave_curr" != dm-* && "$slave_curr" != md* ]]; then
+                p_disk="${slave_curr%%[0-9]*}"
+                [[ "$slave_curr" =~ ^(.*[0-9])p[0-9]*$ ]] && p_disk="${BASH_REMATCH[1]}"
+                id_path_tag=$(udevadm info --query=property --name="/dev/$p_disk" 2>/dev/null | grep '^ID_PATH_TAG=' | cut -d'=' -f2)
+                break
+            fi
+            s_depth=$((s_depth + 1))
+        done
+    fi
+
     # If ID_PATH_TAG is empty, set it to "N/A"
     id_path_tag=${id_path_tag:-N/A}
+
+    # Query serial if empty from underlying physical disk
+    dev_serial=$(echo "$device_json" | jq -r '.serial // ""')
+    if [ -z "$dev_serial" ] && [ -d "/sys/block/$name/slaves" ]; then
+        slave_curr="$name"
+        s_depth=0
+        while [ "$s_depth" -lt 5 ]; do
+            s_next=$(ls "/sys/block/$slave_curr/slaves" 2>/dev/null | head -n 1)
+            [ -z "$s_next" ] && break
+            slave_curr="$s_next"
+            if [[ "$slave_curr" != dm-* && "$slave_curr" != md* ]]; then
+                p_disk="${slave_curr%%[0-9]*}"
+                [[ "$slave_curr" =~ ^(.*[0-9])p[0-9]*$ ]] && p_disk="${BASH_REMATCH[1]}"
+                dev_serial=$(udevadm info --query=property --name="/dev/$p_disk" 2>/dev/null | grep '^ID_SERIAL_SHORT=' | cut -d'=' -f2)
+                [ -z "$dev_serial" ] && dev_serial=$(udevadm info --query=property --name="/dev/$p_disk" 2>/dev/null | grep '^ID_SERIAL=' | cut -d'=' -f2)
+                break
+            fi
+            s_depth=$((s_depth + 1))
+        done
+    fi
 
     # Check logical_block_size if the device is a disk
     logical_block_size=""
@@ -58,8 +97,9 @@ echo "$lsblk_output" | jq -c '.blockdevices[]' | while IFS= read -r device_json;
 
     # Safely inject the ID path tag, handle nulls, and replace spaces and quotes with underscores.
     # The logical_block_size is appended only if the device is a disk and the file was successfully read.
-    echo "$device_json" | jq --arg id_path_tag "$id_path_tag" --arg logical_block_size "$logical_block_size" '
+    echo "$device_json" | jq --arg id_path_tag "$id_path_tag" --arg logical_block_size "$logical_block_size" --arg dev_serial "$dev_serial" '
         . + {id_path_tag: $id_path_tag} |
+        (if $dev_serial != "" and (.serial == null or .serial == "") then . + {serial: $dev_serial} else . end) |
         (if $logical_block_size != "" then . + {logical_block_size: $logical_block_size} else . end) |
         with_entries(
             if .value == null then

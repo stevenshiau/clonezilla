@@ -153,7 +153,8 @@ cat << 'JSONEOF' > "\$out"
   {"name": "sda1", "type": "part", "size": "50G", "fstype": "ext4", "model": "ST1000", "label": "data_part", "parttype": "0x83", "id_path_tag": "N/A", "serial": "111"},
   {"name": "md0", "type": "raid1", "size": "20G", "fstype": "ext4", "model": "", "label": "raid_repo", "parttype": "", "id_path_tag": "N/A", "serial": "222"},
   {"name": "vg_backup-lv_images", "type": "lvm", "size": "10G", "fstype": "ext4", "model": "", "label": "lvm_repo", "parttype": "", "id_path_tag": "N/A", "serial": "333"},
-  {"name": "crypt_repo", "type": "crypt", "size": "10G", "fstype": "ext4", "model": "", "label": "luks_repo", "parttype": "", "id_path_tag": "N/A", "serial": "444"}
+  {"name": "crypt_repo", "type": "crypt", "size": "10G", "fstype": "ext4", "model": "", "label": "luks_repo", "parttype": "", "id_path_tag": "N/A", "serial": "444"},
+  {"name": "rl-root", "type": "lvm", "size": "18.4G", "fstype": "xfs", "model": "", "label": "", "parttype": "", "id_path_tag": "pci-0000_0b_00_0-nvme-1", "serial": "VMware_NVME_0000"}
 ]
 JSONEOF
 exit 0
@@ -238,6 +239,19 @@ if [[ "$DEV_MODEL" =~ LUKS_Device ]] && [[ "$DEV_MODEL" =~ ext4 ]]; then
   echo "PASS: mapper/crypt_repo correctly identified as LUKS_Device with ext4."
 else
   echo "FAIL: Unexpected DEV_MODEL for LUKS: $DEV_MODEL"
+  exit 1
+fi
+
+# Test rl/root style LVM device (vg/lv format)
+DEV_MODEL=""
+get_disk_or_part_hardware_info "rl/root" "yes" "$JSON_F"
+rc=$?
+[ "$rc" -eq 0 ] || { echo "FAIL: get_disk_or_part_hardware_info failed for rl/root (rc=$rc)"; exit 1; }
+echo "rl/root DEV_MODEL: $DEV_MODEL"
+if [[ "$DEV_MODEL" =~ 18.4G ]] && [[ "$DEV_MODEL" =~ xfs ]] && [[ "$DEV_MODEL" =~ LVM_Logical_Volume ]] && [[ "$DEV_MODEL" =~ VMware_NVME_0000 ]] && [[ "$DEV_MODEL" =~ pci-0000_0b_00_0-nvme-1 ]]; then
+  echo "PASS: rl/root correctly populated with size 18.4G, xfs, LVM_Logical_Volume, serial VMware_NVME_0000, and id_path."
+else
+  echo "FAIL: Unexpected DEV_MODEL for rl/root: $DEV_MODEL"
   exit 1
 fi
 
