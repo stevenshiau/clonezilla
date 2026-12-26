@@ -1086,9 +1086,50 @@ set_ocs_onthefly_extra_param() {
   [ -f "$OCS_PARAM_TMP" ] && rm -f $OCS_PARAM_TMP
 } # end of set_ocs_onthefly_extra_param
 #
+is_md_virtual_device() {
+  local dev_="$1"
+  [ -z "$dev_" ] && return 1
+  type is_reserved_dev_name &>/dev/null && is_reserved_dev_name "$dev_" && return 1
+  local dev_stripped="${dev_#/dev/}"
+  # Match md0, md126, md126p1, md/0, md/root, etc.
+  if [[ "$dev_stripped" =~ ^md([0-9]+|/) ]] || [[ "$dev_" =~ ^(/dev/)?md([0-9]+|/) ]]; then
+    return 0
+  fi
+  if type is_md_dev &>/dev/null && is_md_dev "$dev_"; then
+    return 0
+  fi
+  local real_dev=""
+  if [ -b "$dev_" ]; then
+    real_dev="$(readlink -f "$dev_" 2>/dev/null)"
+  elif [ -b "/dev/$dev_" ]; then
+    real_dev="$(readlink -f "/dev/$dev_" 2>/dev/null)"
+  fi
+  if [ -n "$real_dev" ] && [[ "${real_dev#/dev/}" =~ ^md([0-9]+|/) ]]; then
+    return 0
+  fi
+  return 1
+} # end of is_md_virtual_device
+#
 check_source_and_target_type() {
 # check source and target type
+  # Refuse direct MDRAID virtual devices (e.g., md0, /dev/md0, /dev/md126)
+  local d
   if [ -n "$src_dev" -a "$src_dev" != "ask_user" ]; then
+    for d in $src_dev; do
+      if is_md_virtual_device "$d"; then
+        [ "$BOOTUP" = "color" ] && $SETCOLOR_FAILURE
+        echo "${msg_md_virtual_device_cannot_be_cloned_directly}: \"$d\"" | tee --append ${OCS_LOGFILE}
+        echo "$msg_specify_physical_member_disks_instead" | tee --append ${OCS_LOGFILE}
+        [ "$BOOTUP" = "color" ] && $SETCOLOR_NORMAL
+        echo "$msg_program_stop" | tee --append ${OCS_LOGFILE}
+        clean_tmp_dirs
+        if [ "$ocs_batch_mode" != "on" ] && [ -t 0 ]; then
+          echo -n "$msg_press_enter_to_continue..."
+          read
+        fi
+        exit 1
+      fi
+    done
     check_input_param $src_dev
     ret=$?
     case "$ret" in
@@ -1097,6 +1138,21 @@ check_source_and_target_type() {
     esac
   fi
   if [ -n "$tgt_dev" -a "$tgt_dev" != "ask_user" ]; then
+    for d in $tgt_dev; do
+      if is_md_virtual_device "$d"; then
+        [ "$BOOTUP" = "color" ] && $SETCOLOR_FAILURE
+        echo "${msg_md_virtual_device_cannot_be_used_as_target}: \"$d\"" | tee --append ${OCS_LOGFILE}
+        echo "$msg_specify_physical_target_disks_instead" | tee --append ${OCS_LOGFILE}
+        [ "$BOOTUP" = "color" ] && $SETCOLOR_NORMAL
+        echo "$msg_program_stop" | tee --append ${OCS_LOGFILE}
+        clean_tmp_dirs
+        if [ "$ocs_batch_mode" != "on" ] && [ -t 0 ]; then
+          echo -n "$msg_press_enter_to_continue..."
+          read
+        fi
+        exit 1
+      fi
+    done
     # We should set ocs_sr_type to "restore" so that check_input_param 
     # won't check the file system on the bare block device of target disk.
     # Otherwise if there is a file system on the target disk, it will be 
