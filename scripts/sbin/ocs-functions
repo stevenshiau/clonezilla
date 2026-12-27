@@ -5844,6 +5844,27 @@ deal_with_bitlocker_partitions() {
     done
 } # end of deal_with_bitlocker_partitions
 #
+clean_up_stale_dislocker_mount() {
+  # Clean up any stale or dead FUSE mount point (e.g. after dislocker crashes or ungraceful exit)
+  local t_path="$1"
+  local stat_err
+  [ -z "$t_path" ] && return 0
+  stat_err="$(LC_ALL=C stat -t "$t_path" 2>&1)"
+  if echo "$stat_err" | grep -qi "Transport endpoint is not connected"; then
+    [ "$BOOTUP" = "color" ] && $SETCOLOR_WARNING
+    echo "Stale dislocker mount point detected for $t_path ($stat_err). Unmounting..." | tee --append $OCS_LOGFILE
+    [ "$BOOTUP" = "color" ] && $SETCOLOR_NORMAL
+    fusermount -uz "$t_path" &>/dev/null || umount -l "$t_path" &>/dev/null
+  elif grep -qs -E "[[:space:]]${t_path}[[:space:]]" /proc/mounts; then
+    if [ -n "$stat_err" ]; then
+      [ "$BOOTUP" = "color" ] && $SETCOLOR_WARNING
+      echo "Inaccessible dislocker mount point detected for $t_path. Unmounting..." | tee --append $OCS_LOGFILE
+      [ "$BOOTUP" = "color" ] && $SETCOLOR_NORMAL
+      fusermount -uz "$t_path" &>/dev/null || umount -l "$t_path" &>/dev/null
+    fi
+  fi
+} # end of clean_up_stale_dislocker_mount
+#
 ask_to_decrypt_bitlocker_partition() {
   # this will ask for the bitlocker password of partition $1 ( $device )
   # and use dislocker to mount it on "${bitlocker_decr_part_dir}/$device"
@@ -5865,13 +5886,15 @@ ask_to_decrypt_bitlocker_partition() {
 
   target_path="${bitlocker_decr_part_dir}/$device"
 
+  # Clean up any stale or dead FUSE mount point before testing or creating target_path
+  clean_up_stale_dislocker_mount "$target_path"
+
   if [[ -f "${target_path}/dislocker-file" ]]; then
     [ "$BOOTUP" = "color" ] && $SETCOLOR_WARNING
     echo "The BitLocker device $fancy_dev_name is already decrypted. No need to ask for decryption again." | tee --append $OCS_LOGFILE
     [ "$BOOTUP" = "color" ] && $SETCOLOR_NORMAL
     return 0
   fi
-
 
   while [[ -z "$should_decrypt" || "$should_decrypt" =~ y|Y|[yY][eE][sS] ]]; do
 
@@ -5889,6 +5912,7 @@ ask_to_decrypt_bitlocker_partition() {
           echo $msg_bitlocker_disclaimer_04
           echo $msg_bitlocker_disclaimer_05
           echo $msg_bitlocker_disclaimer_06
+          [ -n "$msg_bitlocker_disclaimer_eow" ] && echo "$msg_bitlocker_disclaimer_eow"
           echo $msg_bitlocker_disclaimer_07
           echo
           echo -n "$msg_bitlocker_disclaimer_08 (y/N) " | tee --append ${OCS_LOGFILE}
@@ -5931,18 +5955,19 @@ ask_to_decrypt_bitlocker_partition() {
             continue
         fi
 
+        clean_up_stale_dislocker_mount "$target_path"
         mkdir -p "$target_path"
         echo  "Device: $fancy_dev_name"
         read $show_password_flag -p "$msg_bitlocker_request_password " bitlocker_password
         echo
         echo
         echo "$msg_bitlocker_use_recovery_password"
-        dislocker /dev/${device} "$target_path" -p${bitlocker_password}
+        dislocker -r /dev/${device} "$target_path" -p${bitlocker_password}
         if [[ "$?" == "0" ]];  then echo $msg_succeed_to_decrypt_img; return 0;   fi
 
         echo
         echo "$msg_bitlocker_use_user_password"
-        dislocker /dev/${device} "$target_path" -u${bitlocker_password}
+        dislocker -r /dev/${device} "$target_path" -u${bitlocker_password}
         if [[ "$?" == "0" ]];  then echo $msg_succeed_to_decrypt_img; return 0;   fi
 
         echo
@@ -19033,8 +19058,9 @@ unmount_dislocker_mount_point_if_necessary(){
 
   dir_2_umount="$pre_bitlocker_path $dislocker_backup_partitions"
   for im in $dir_2_umount; do
-    if mountpoint $im &>/dev/null; then
-      cmd_="umount $im"
+    [ -z "$im" ] && continue
+    if grep -qs -E "[[:space:]]${im}[[:space:]]" /proc/mounts || mountpoint $im &>/dev/null; then
+      cmd_="fusermount -uz $im 2>/dev/null || umount $im"
       echo "Running: $cmd_"
       eval $cmd_
       rc=$?
@@ -20289,6 +20315,7 @@ check_bitlocker_dev_then_ask_if_open_it() {
   $msg_bitlocker_disclaimer_04\n\
   $msg_bitlocker_disclaimer_05\n\
   $msg_bitlocker_disclaimer_06\n\
+  $msg_bitlocker_disclaimer_eow\n\
   $msg_bitlocker_disclaimer_07\n\
   $msg_bitlocker_disclaimer_08"\
     0 0 0 $DIA_ESC \
