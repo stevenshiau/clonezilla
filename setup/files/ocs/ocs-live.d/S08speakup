@@ -1,5 +1,7 @@
 #!/bin/bash
-# Program to load modules for accessibility, like speakup_soft
+# Program to load modules and configure sound for accessibility, like speakup_soft.
+# Borrowed and adapted from Debian Installer (espeakup-udeb) and Ivan Tokić's accessibility prototype.
+
 # Load DRBL setting and functions
 DRBL_SCRIPT_PATH="${DRBL_SCRIPT_PATH:-/usr/share/drbl}"
 . $DRBL_SCRIPT_PATH/sbin/drbl-conf-functions
@@ -7,24 +9,188 @@ DRBL_SCRIPT_PATH="${DRBL_SCRIPT_PATH:-/usr/share/drbl}"
 . $DRBL_SCRIPT_PATH/sbin/ocs-functions
 . /etc/ocs/ocs-live.conf
 
-#
 ocs_modprobe_timeout_def=150  # Unit: 0.1 sec, time to wait for modprobe to be finished
-
 [ -z "$ocs_modprobe_timeout" ] && ocs_modprobe_timeout=$ocs_modprobe_timeout_def
 
-# The following is borrowed from Debian Stretch installer.
-SYNTH=$(sed < /proc/cmdline -n -e 's/.*speakup\.synth=\([^ ]*\).*/\1/p')
-if [ -n "$SYNTH" ]; then
-	# Get and set the locale in /etc/default/espeak
-	espeak_voice="$(LC_ALL=C printenv LANG | awk -F"_" '{print $1}')"
-	if [ -n "$espeak_voice" ]; then
-	  perl -pi -e "s/^default_voice=.*/default_voice=$espeak_voice/g" /etc/default/espeakup
-	fi
-	sync;sync;sync
-	echo "Running: modprobe speakup_$SYNTH"
-	modprobe speakup_$SYNTH
-	#debconf-set debian-installer/framebuffer false
-	#register-module -i speakup_$SYNTH
-	echo "Running: systemctl start espeakup"
-	systemctl start espeakup
+cmdline_file="${PROC_CMDLINE_FILE:-/proc/cmdline}"
+SYNTH=$(sed < "$cmdline_file" -n -e 's/.*speakup\.synth=\([^ ]*\).*/\1/p' 2>/dev/null)
+[ -z "$SYNTH" ] && exit 0
+
+# If a non-software hardware synthesizer is specified, load its module and exit
+if [ "$SYNTH" != "soft" ]; then
+  echo "Running: modprobe speakup_$SYNTH"
+  modprobe "speakup_$SYNTH"
+  exit 0
 fi
+
+# Determine default voice from locale or ocs_lang
+espeak_voice="$(LC_ALL=C printenv LANG | awk -F"_" '{print $1}')"
+[ -z "$espeak_voice" -o "$espeak_voice" = "C" -o "$espeak_voice" = "POSIX" ] && espeak_voice=""
+[ -z "$espeak_voice" -a -n "${ocs_lang:-}" ] && espeak_voice="$(echo "$ocs_lang" | awk -F"_" '{print $1}')"
+[ -z "$espeak_voice" -o "$espeak_voice" = "C" -o "$espeak_voice" = "POSIX" ] && espeak_voice="en"
+
+LOG_FILE="${OCS_SPEECH_LOG_FILE:-/var/log/clonezilla-espeakup.log}"
+mkdir -p "$(dirname "$LOG_FILE")" /run 2>/dev/null || true
+touch "$LOG_FILE" 2>/dev/null || LOG_FILE="/dev/null"
+
+log_msg() {
+  printf '%s\n' "$*" | tee -a "$LOG_FILE" 2>/dev/null || printf '%s\n' "$*"
+}
+
+log_msg "Clonezilla speech synthesis initialization started."
+
+# Switch to tty1 where Speakup reads console output and captures keystrokes
+if [ -c /dev/tty1 ] && [ -z "${OCS_SPEECH_TEST_MODE:-}" ]; then
+  chvt 1 >>"$LOG_FILE" 2>&1 || true
+  exec </dev/tty1 >/dev/tty1 2>&1
+fi
+
+# Add a systemd service drop-in to enable direct ALSA volume control and bounded start/stop timeouts
+SYSTEMD_DROPIN_DIR="${SYSTEMD_DROPIN_DIR:-/run/systemd/system/espeakup.service.d}"
+if [ -d /run/systemd/system ] || [ -n "${SYSTEMD_DROPIN_DIR_OVERRIDE:-}" ]; then
+  mkdir -p "$SYSTEMD_DROPIN_DIR" 2>/dev/null || true
+  if [ -d "$SYSTEMD_DROPIN_DIR" ]; then
+    cat > "$SYSTEMD_DROPIN_DIR/90-clonezilla-audio.conf" <<'UNIT'
+[Service]
+TimeoutStartSec=6s
+TimeoutStopSec=3s
+RestartSec=1s
+ExecStart=
+ExecStart=/usr/bin/espeakup --alsa-volume --default-voice=${default_voice}
+UNIT
+    if type systemctl >/dev/null 2>&1; then
+      systemctl daemon-reload >>"$LOG_FILE" 2>&1 || true
+    fi
+  fi
+fi
+
+log_msg "Running: modprobe speakup_soft"
+modprobe speakup_soft >>"$LOG_FILE" 2>&1 || true
+
+# Wait for sound card drivers to initialize
+sound_card_base="${SOUND_SYS_FS:-/sys/class/sound}"
+shopt -s nullglob
+cards=()
+card_wait_max=$(( ocs_modprobe_timeout / 10 ))
+[ "$card_wait_max" -lt 5 ] && card_wait_max=15
+
+for ((waited=0; waited<card_wait_max; waited++)); do
+  cards=("$sound_card_base"/card*/id)
+  [ ${#cards[@]} -gt 0 ] && break
+  sleep 1
+done
+
+if [ ${#cards[@]} -eq 0 ]; then
+  log_msg "No sound cards detected after waiting. Starting default espeakup."
+  systemctl start espeakup >>"$LOG_FILE" 2>&1 || true
+  exit 0
+fi
+
+# Short settling interval for secondary or USB audio devices to finish probing
+if [ -z "${OCS_SPEECH_TEST_MODE:-}" ]; then
+  extra=$((waited + 2))
+  [ "$extra" -gt 5 ] && extra=5
+  sleep "$extra"
+  cards=("$sound_card_base"/card*/id)
+fi
+
+# Initialize ALSA mixer levels (unmute Master / Headphone / Speaker and set sane volume)
+if [ -r /usr/share/alsa/utils.sh ]; then
+  log_msg "Initializing audio mixer using Debian ALSA helpers."
+  timeout 15s bash -c '. /usr/share/alsa/utils.sh; preinit_levels all; sanify_levels all' >>"$LOG_FILE" 2>&1 || \
+    timeout 10s alsactl init >>"$LOG_FILE" 2>&1 || true
+elif type alsactl >/dev/null 2>&1; then
+  log_msg "Initializing audio mixer using alsactl init."
+  timeout 10s alsactl init >>"$LOG_FILE" 2>&1 || true
+fi
+
+# Identify and rank playback-capable cards:
+# Rank 0: Analog, USB, Speaker, Headphone (most common for blind users)
+# Rank 1: Other playback devices
+# Rank 2: HDMI, DisplayPort, SPDIF, Digital audio (often silent unless attached to an active TV/monitor)
+pcm_proc_file="${ASOUND_PCM_FILE:-/proc/asound/pcm}"
+card_order() {
+  local f c id desc rank
+  for f in "${cards[@]}"; do
+    [ -f "$f" ] || continue
+    c=${f%/id}
+    c=${c##*card}
+    id=$(cat "$f" 2>/dev/null) || continue
+    [[ "$id" =~ ^[A-Za-z0-9_]+$ ]] || continue
+    if [ -f "$pcm_proc_file" ]; then
+      desc=$(awk -v n="$c" '$0 ~ "^[0]*" n "-[0-9]+:" && /playback/ {print}' "$pcm_proc_file")
+      [ -n "$desc" ] || continue
+    else
+      desc="unknown"
+    fi
+    rank=1
+    if grep -Eiq 'analog|usb|speaker|headphone' <<<"$desc"; then
+      rank=0
+    elif grep -Eiq 'hdmi|displayport|spdif|digital' <<<"$desc"; then
+      rank=2
+    fi
+    printf '%d %s %s\n' "$rank" "$c" "$id"
+  done | sort -n -k1,1 -k2,2
+}
+
+mapfile -t candidates < <(card_order)
+log_msg "Found ${#candidates[@]} playback sound card(s)."
+
+if [ ${#candidates[@]} -eq 0 ]; then
+  log_msg "No playback-capable sound card found. Starting default espeakup."
+  systemctl start espeakup >>"$LOG_FILE" 2>&1 || true
+  exit 0
+fi
+
+ESPEAKUP_DEFAULT_CONF="${ESPEAKUP_DEFAULT_CONF:-/etc/default/espeakup}"
+set_card_config() {
+  local card_id="$1"
+  mkdir -p "$(dirname "$ESPEAKUP_DEFAULT_CONF")" 2>/dev/null || true
+  touch "$ESPEAKUP_DEFAULT_CONF" 2>/dev/null || true
+  sed -i -E '/^[[:space:]#]*ALSA_CARD[[:space:]]*=/d; /^[[:space:]#]*default_voice[[:space:]]*=/d' "$ESPEAKUP_DEFAULT_CONF" 2>/dev/null || true
+  printf '\ndefault_voice="%s"\nALSA_CARD="%s"\n' "$espeak_voice" "$card_id" >> "$ESPEAKUP_DEFAULT_CONF"
+  export ALSA_CARD="$card_id"
+}
+
+# Single card detected: automatically select it without prompting
+if [ ${#candidates[@]} -eq 1 ]; then
+  read -r rank c id <<<"${candidates[0]}"
+  log_msg "Single playback sound card detected: $id (card $c). Starting speech."
+  set_card_config "$id"
+  systemctl start espeakup >>"$LOG_FILE" 2>&1 || true
+  exit 0
+fi
+
+# Multiple cards detected: cycle through prioritized candidates and prompt for confirmation
+selected_card=""
+for candidate in "${candidates[@]}"; do
+  read -r rank c id <<<"$candidate"
+  log_msg "Testing speech on sound card $c ($id)..."
+  timeout 5s systemctl stop espeakup >>"$LOG_FILE" 2>&1 || true
+  set_card_config "$id"
+  systemctl reset-failed espeakup >>"$LOG_FILE" 2>&1 || true
+  if ! timeout 6s systemctl start espeakup >>"$LOG_FILE" 2>&1; then
+    log_msg "Failed to start espeakup on card $id."
+    continue
+  fi
+  sleep 1
+  log_msg "Press Enter to use this sound card."
+  prompt_timeout="${OCS_SPEECH_PROMPT_TIMEOUT:-7}"
+  if IFS= read -r -t "$prompt_timeout" answer && [ -z "$answer" ]; then
+    log_msg "Speech output confirmed on sound card: $id."
+    selected_card="$id"
+    break
+  fi
+  log_msg "No confirmation received for sound card $id."
+done
+
+# If no card was explicitly confirmed, default to the top-ranked candidate (Analog/USB)
+if [ -z "$selected_card" ]; then
+  read -r rank c id <<<"${candidates[0]}"
+  log_msg "No card confirmed by user. Defaulting to preferred card: $id (card $c)."
+  timeout 5s systemctl stop espeakup >>"$LOG_FILE" 2>&1 || true
+  set_card_config "$id"
+  systemctl restart espeakup >>"$LOG_FILE" 2>&1 || true
+fi
+
+exit 0
