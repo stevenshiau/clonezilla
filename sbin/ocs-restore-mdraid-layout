@@ -23,6 +23,7 @@ USAGE() {
     echo
     echo "Options:"
     echo "-b, --batch-mode   Run image checking in batch mode"
+    echo "-u, -umu, -umdu, --update-md-uuid  Re-randomize array UUID when recreating arrays on target device(s)"
     echo
     echo "TARGET_DEV can be target disk(s) or partition(s), e.g., nvme0n1, /dev/sda."
     echo "If TARGET_DEV is specified, only MDRAID arrays whose members are on TARGET_DEV will be recreated,"
@@ -43,9 +44,11 @@ USAGE() {
 ocs_file="$0"
 ocs=`basename $ocs_file`
 #
+update_md_uuid="no"
 while [ $# -gt 0 ]; do
  case "$1" in
    -b|--batch) ocs_batch_mode="on"; shift;;
+   -u|-umu|-umdu|--update-md-uuid) update_md_uuid="yes"; shift;;
    -*)     echo "${0}: ${1}: invalid option" >&2
            USAGE >& 2
            exit 2 ;;
@@ -384,7 +387,12 @@ for ENV_FILE in "$IMG_DIR"/md*-config.env; do
         source "$ENV_FILE"
 
         [ -n "${MD_NAME:-}" ] && MD_NAME_PARAM="--name=$MD_NAME"
-        [ -n "${MD_UUID:-}" ] && MD_UUID_PARAM="--uuid=$MD_UUID"
+        if [ "$update_md_uuid" = "yes" ]; then
+            echo "  -> Notice: --update-md-uuid is specified. Assigning a new UUID to the target array."
+            MD_UUID_PARAM=""
+        else
+            [ -n "${MD_UUID:-}" ] && MD_UUID_PARAM="--uuid=$MD_UUID"
+        fi
         [ -n "${MD_META:-}" ] && MD_META_PARAM="--metadata=$MD_META"
         [ -n "${MD_LEVEL:-}" ] && MD_LEVEL_PARAM="--level=$MD_LEVEL"
         [ -n "${MD_DEVICES_COUNT:-}" ] && MD_DEVICES_PARAM="--raid-devices=$MD_DEVICES_COUNT"

@@ -11977,7 +11977,9 @@ task_restoreparts() {
       udevadm settle
       sleep 3
       # 2. Rebuild the RAID arrays and their internal sub-partitions
-      ocs-restore-mdraid-layout -b "$target_dir_fullpath" $target_hd | tee --append $OCS_LOGFILE
+      local update_md_uuid_opt=""
+      [ "$update_md_uuid" = "yes" ] && update_md_uuid_opt="--update-md-uuid"
+      ocs-restore-mdraid-layout -b $update_md_uuid_opt "$target_dir_fullpath" $target_hd | tee --append $OCS_LOGFILE
       # 3. Give the kernel time to populate the new virtual /dev/mdXpY block devices
       udevadm settle
       sleep 3
@@ -12756,6 +12758,16 @@ task_restoreparts() {
     done < "$target_dir_fullpath/md_tgt_map.info"
   fi
 
+  # If update_md_uuid is requested, ensure destination MDRAID array UUIDs are updated
+  if [ "$update_md_uuid" = "yes" ]; then
+    update_target_mdraid_uuid "$target_hd $target_parts" "$target_dir_fullpath"
+  fi
+
+  # If zfs_reguid is requested, re-randomize ZFS pool GUIDs on destination device(s)
+  if [ "$zfs_reguid" = "yes" ]; then
+    reguid_target_zfs_pools "$target_hd $target_parts"
+  fi
+
   # Stop MDRAID devices on target disks cleanly before finishing
   if type ocs-mdraid-stop &>/dev/null && [ -n "$target_hd" ]; then
     echo "Shutting down the Software RAID (MDRAID) devices on target disks..." | tee --append $OCS_LOGFILE
@@ -13359,6 +13371,8 @@ USAGE_common_restore(){
     echo " -cb2, -cb, --check-b2sum  Check the BLAKE2 checksum for the image. To use this option, you must enable -cb2|-cb|--gen-b2sum option when the image is saved. Note! It might take a lot of time to check if the image size is large."
     echo " -cb3, --check-b3sum  Check the BLAKE3 checksum for the image. To use this option, you must enable -cb3|--gen-b3sum option when the image is saved. Note! It might take a lot of time to check if the image size is large."
     echo " -cmf, --chk-chksum-for-files-in-dev   Check the checksum for the files in the device. To use this option, you must enable -gmf|--gen-chksum-for-files-in-dev when the image is saved. Note! (1) The file system must be supported by Linux kernel so that it can be mounted as read-only to check the files. (2) It might take a lot of time to check if there are many files in the source device."
+    echo " -umdu, -umu, --update-md-uuid  Re-randomize MDRAID array UUID on destination device(s) after restore/cloning."
+    echo " -zrg, --zfs-reguid  Re-randomize ZFS pool GUID on destination device(s) after restore/cloning."
     echo " -srel, --save-restore-error-log  Save the error log file in the image dir. By default the log file won't be saved when error occurs."
 } # end of USAGE_common_restore
 #
@@ -21364,4 +21378,170 @@ umount_zfs_partition() {
 
   return 0
 } # end of umount_zfs_partition
+#
+get_disk_or_part_list() {
+  # Function to expand a disk name (e.g. sda) into its partition names (e.g. sda1 sda2),
+  # or return the partition name directly if it is already a partition or bare device.
+  local dev_="$1"
+  local dname="${dev_#/dev/}"
+  local part_list=""
+  if [ -b "/dev/$dname" ]; then
+    part_list="$(LC_ALL=C lsblk -ln -o NAME,TYPE "/dev/$dname" 2>/dev/null | awk '$2=="part" {print $1}')"
+    if [ -z "$part_list" ]; then
+      part_list="$dname"
+    fi
+  else
+    part_list="$dname"
+  fi
+  echo "$part_list"
+} # end of get_disk_or_part_list
+#
+update_target_mdraid_uuid() {
+  # Function to update MDRAID UUID on destination member devices.
+  # Operates strictly on destination devices, guaranteeing source devices are untouched.
+  local target_devs="$1"
+  local target_dir_="${2:-}"
+  local tgt_d tgt_p
+  if ! type mdadm &>/dev/null; then
+    return 0
+  fi
+
+  local target_partitions=""
+  for tgt_d in $target_devs; do
+    tgt_d="${tgt_d#/dev/}"
+    local p_items="$(get_disk_or_part_list "$tgt_d")"
+    target_partitions="$target_partitions $p_items"
+  done
+  target_partitions="$(echo $target_partitions | tr ' ' '\n' | sort -u | tr '\n' ' ' | xargs)"
+
+  # Find all target members that have MD superblock
+  local tgt_raid_members=""
+  for tgt_p in $target_partitions; do
+    if [ -b "/dev/$tgt_p" -o -e "/dev/$tgt_p" -o "$OCS_TEST_MODE" = "yes" ]; then
+      local blk_type="$(LC_ALL=C blkid -s TYPE -o value "/dev/$tgt_p" 2>/dev/null || true)"
+      if [ "$blk_type" = "linux_raid_member" ]; then
+        tgt_raid_members="$tgt_raid_members /dev/$tgt_p"
+      fi
+    fi
+  done
+
+  if [ -z "$tgt_raid_members" ]; then
+    return 0
+  fi
+
+  echo "Updating MDRAID UUID on destination member(s): $tgt_raid_members..." | tee --append $OCS_LOGFILE
+
+  # Stop any running arrays on target disks first
+  if type ocs-mdraid-stop &>/dev/null; then
+    ocs-mdraid-stop $target_devs 2>/dev/null || true
+  fi
+
+  # Group members by array using mdadm -E or blkid UUID
+  local -A uuid_members_map
+  local mem mem_uuid
+  for mem in $tgt_raid_members; do
+    mem_uuid="$(LC_ALL=C mdadm -E "$mem" 2>/dev/null | awk '/Array UUID :/{print $4}')"
+    if [ -z "$mem_uuid" ]; then
+      mem_uuid="$(LC_ALL=C blkid -s UUID -o value "$mem" 2>/dev/null || true)"
+    fi
+    if [ -n "$mem_uuid" ]; then
+      uuid_members_map["$mem_uuid"]="${uuid_members_map["$mem_uuid"]:-} $mem"
+    fi
+  done
+
+  for mem_uuid in "${!uuid_members_map[@]}"; do
+    local members="${uuid_members_map["$mem_uuid"]}"
+    [ -n "$members" ] || continue
+    local idx=250
+    while [ -e "/dev/md$idx" ] || [ -d "/sys/class/block/md$idx" ]; do
+      idx=$((idx + 1))
+    done
+    local tmp_md="/dev/md$idx"
+    echo "Updating UUID for destination array ($members) via $tmp_md..." | tee --append $OCS_LOGFILE
+    if mdadm --assemble --update=uuid "$tmp_md" $members --run 2>/dev/null; then
+      local new_uuid="$(LC_ALL=C mdadm --detail "$tmp_md" 2>/dev/null | awk '/UUID :/{print $3}')"
+      echo "Destination MDRAID array updated with new UUID: ${new_uuid:-done}." | tee --append $OCS_LOGFILE
+      mdadm --stop "$tmp_md" 2>/dev/null || true
+    else
+      echo "Notice: Retrying destination array assemble with --update=uuid..." | tee --append $OCS_LOGFILE
+      mdadm --assemble --update=uuid "$tmp_md" $members --force --run 2>/dev/null || true
+      mdadm --stop "$tmp_md" 2>/dev/null || true
+    fi
+  done
+} # end of update_target_mdraid_uuid
+#
+reguid_target_zfs_pools() {
+  # Function to re-randomize ZFS pool GUID on destination device(s).
+  # Uses an isolated vdev search directory containing exclusively destination partitions,
+  # ensuring that source devices and existing host pools are completely untouched.
+  local target_devs="$1"
+  local tgt_d tgt_p p
+  if ! type zpool &>/dev/null; then
+    [ "$BOOTUP" = "color" ] && $SETCOLOR_WARNING
+    echo "zpool command not found. Cannot re-randomize ZFS pool GUID." | tee --append $OCS_LOGFILE
+    [ "$BOOTUP" = "color" ] && $SETCOLOR_NORMAL
+    return 0
+  fi
+  modprobe zfs 2>/dev/null || true
+
+  local target_partitions=""
+  for tgt_d in $target_devs; do
+    tgt_d="${tgt_d#/dev/}"
+    local p_items="$(get_disk_or_part_list "$tgt_d")"
+    target_partitions="$target_partitions $p_items"
+  done
+  target_partitions="$(echo $target_partitions | tr ' ' '\n' | sort -u | tr '\n' ' ' | xargs)"
+
+  if [ -z "$target_partitions" ]; then
+    return 0
+  fi
+
+  local tgt_vdev_dir="$(mktemp -d /tmp/ocs_zfs_tgt.XXXXXX)"
+  local has_zfs="no"
+  for tgt_p in $target_partitions; do
+    if [ -b "/dev/$tgt_p" -o -e "/dev/$tgt_p" -o "$OCS_TEST_MODE" = "yes" ]; then
+      ln -sf "/dev/$tgt_p" "$tgt_vdev_dir/$tgt_p" 2>/dev/null || touch "$tgt_vdev_dir/$tgt_p"
+      local fs_type="$(LC_ALL=C blkid -s TYPE -o value "/dev/$tgt_p" 2>/dev/null || true)"
+      if [ "$fs_type" = "zfs_member" -o "$fs_type" = "zfs" ]; then
+        has_zfs="yes"
+      fi
+    fi
+  done
+
+  if [ "$has_zfs" != "yes" ]; then
+    rm -rf "$tgt_vdev_dir"
+    return 0
+  fi
+
+  local pool_list="$(LC_ALL=C zpool import -d "$tgt_vdev_dir" 2>/dev/null | awk '/pool:/{print $2}')"
+  if [ -z "$pool_list" ]; then
+    rm -rf "$tgt_vdev_dir"
+    return 0
+  fi
+
+  echo "Found destination ZFS pool(s) to re-randomize GUID: $pool_list" | tee --append $OCS_LOGFILE
+  for p in $pool_list; do
+    local pool_id="$(LC_ALL=C zpool import -d "$tgt_vdev_dir" 2>/dev/null | awk -v pool="$p" '$1=="pool:" && $2==pool {found=1} found && $1=="id:" {print $2; exit}')"
+    local target_import_id="${pool_id:-$p}"
+    local temp_pool_name="ocs_tgt_reguid_${p}_$$"
+    echo "Importing destination ZFS pool '$p' (ID: $target_import_id) into '$temp_pool_name' to re-randomize GUID..." | tee --append $OCS_LOGFILE
+    if zpool import -f -d "$tgt_vdev_dir" "$target_import_id" "$temp_pool_name" 2>/dev/null || \
+       zpool import -f -d "$tgt_vdev_dir" "$p" "$temp_pool_name" 2>/dev/null || \
+       zpool import -f -d "$tgt_vdev_dir" "$p" 2>/dev/null; then
+      local active_pool="$temp_pool_name"
+      if ! zpool list -H -o name 2>/dev/null | grep -qw "$temp_pool_name"; then
+        active_pool="$p"
+      fi
+      echo "Running zpool reguid on destination pool '$active_pool'..." | tee --append $OCS_LOGFILE
+      zpool reguid "$active_pool" | tee --append $OCS_LOGFILE
+      zpool export "$active_pool" 2>/dev/null || true
+      echo "ZFS pool '$p' on destination device(s) had its GUID successfully re-randomized." | tee --append $OCS_LOGFILE
+    else
+      [ "$BOOTUP" = "color" ] && $SETCOLOR_WARNING
+      echo "Failed to import destination ZFS pool '$p' from $tgt_vdev_dir to re-randomize GUID." | tee --append $OCS_LOGFILE
+      [ "$BOOTUP" = "color" ] && $SETCOLOR_NORMAL
+    fi
+  done
+  rm -rf "$tgt_vdev_dir"
+} # end of reguid_target_zfs_pools
 
