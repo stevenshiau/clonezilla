@@ -344,6 +344,49 @@ is_mbr_partitition_table_disk() {
   return $rt_code
 } # end of is_mbr_partitition_table_disk
 #
+is_efi_system_partition_existing_on_disk() {
+  # Function to check whether an EFI System Partition (ESP) exists
+  # on a target disk or in its image partition table files.
+  # Usage: is_efi_system_partition_existing_on_disk (disk_name) [image_dir]
+  local disk_="$1"              # e.g. /dev/sda or sda
+  local img_dir_="${2:-}"       # e.g. $target_dir_fullpath
+  local dname="${disk_#/dev/}"
+  local pt_sf_file="$img_dir_/$(to_filename ${dname})-pt.sf"
+  local pt_parted_file="$img_dir_/$(to_filename ${dname})-pt.parted"
+
+  # 1. Check partition table metadata from the image directory
+  if [ -n "$img_dir_" ]; then
+    if [ -f "$pt_sf_file" ] && grep -Eio "type=C12A7328-F81F-11D2-BA4B-00A0C93EC93B" "$pt_sf_file" 2>/dev/null | grep -q .; then
+      return 0
+    fi
+    if [ -f "$pt_parted_file" ] && grep -Eiq "[[:space:],]esp([[:space:],]|$)" "$pt_parted_file" 2>/dev/null; then
+      return 0
+    fi
+  fi
+
+  # 2. Check the restored target disk partition table directly
+  if [ -b "/dev/$dname" ]; then
+    # Via sfdisk
+    if LC_ALL=C sfdisk -d "/dev/$dname" 2>/dev/null | grep -Eio "type=C12A7328-F81F-11D2-BA4B-00A0C93EC93B" | grep -q .; then
+      return 0
+    fi
+    # Via sgdisk (type code EF00)
+    if type sgdisk &>/dev/null && LC_ALL=C sgdisk -p "/dev/$dname" 2>/dev/null | awk '/ EF00 / {print $1}' | grep -q .; then
+      return 0
+    fi
+    # Via lsblk PARTTYPE
+    if type lsblk &>/dev/null && LC_ALL=C lsblk -n -o PARTTYPE "/dev/$dname" 2>/dev/null | grep -iE "c12a7328-f81f-11d2-ba4b-00a0c93ec93b" | grep -q .; then
+      return 0
+    fi
+    # Via parted
+    if type parted &>/dev/null && LC_ALL=C parted -s "/dev/$dname" print 2>/dev/null | grep -Eiq "[[:space:],]esp([[:space:],]|$)" | grep -q .; then
+      return 0
+    fi
+  fi
+
+  return 1
+} # end of is_efi_system_partition_existing_on_disk
+#
 wait_for_part_table_take_effect() {
   local dsk_=${1#/dev/*} # Input is like /dev/sda1, so dev_ becomes sda1
   # //NOTE// Some device has different format, like disk: /dve/nvme0n1 partition: /dve/nvme0n1p1
@@ -12631,6 +12674,10 @@ task_restoreparts() {
       # Updating EFI NVRAM for the boot device
       # Only attempt EFI updates if the disk is GPT and the system is actually booted in UEFI mode
       if `is_gpt_partitition_table_disk /dev/$ihd` && [ -d "/sys/firmware/efi/efivars" ]; then
+        if ! is_efi_system_partition_existing_on_disk "/dev/$ihd" "$target_dir_fullpath"; then
+          echo "No EFI system partition found on /dev/$ihd; skipping NVRAM update." | tee --append $OCS_LOGFILE
+          continue
+        fi
         efi_info_tmp="$(mktemp /tmp/efi_info.XXXXXX)"
 	update_efi_nvram_boot_entry_cmd="update-efi-nvram-boot-entry -r \"$target_dir_fullpath/efi-nvram.dat\" -f $efi_info_tmp /dev/$ihd"
 	echo "Running: $update_efi_nvram_boot_entry_cmd" | tee --append $OCS_LOGFILE
