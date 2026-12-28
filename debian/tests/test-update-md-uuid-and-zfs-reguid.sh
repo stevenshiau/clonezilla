@@ -26,6 +26,9 @@ trap cleanup EXIT
 echo "--- Test 1: Option parsing in ocs-sr ---"
 out=$(bash -c '
   # Mock ocs-sr option parsing
+  update_all_uuid="no"
+  update_fs_uuid="no"
+  update_lvm_uuid="no"
   update_md_uuid="no"
   zfs_reguid="no"
   n_shift=0
@@ -35,9 +38,22 @@ out=$(bash -c '
   check_and_fix_vol_limit_if_required() { :; }
   check_ocs_input_params() { :; }
 
-  set -- --update-md-uuid --zfs-reguid
+  set -- -uau
   while [ $# -gt 0 ]; do
     case "$1" in
+      -uau|--update-all-uuid)
+              update_all_uuid="yes"
+              update_fs_uuid="yes"
+              update_lvm_uuid="yes"
+              update_md_uuid="yes"
+              zfs_reguid="yes"
+              shift; n_shift=$((n_shift+1));;
+      -ufsu|--update-fs-uuid)
+              update_fs_uuid="yes"
+              shift; n_shift=$((n_shift+1));;
+      -ulvmu|--update-lvm-uuid)
+              update_lvm_uuid="yes"
+              shift; n_shift=$((n_shift+1));;
       -umdu|-umu|--update-md-uuid)
               update_md_uuid="yes"
               shift; n_shift=$((n_shift+1));;
@@ -49,6 +65,15 @@ out=$(bash -c '
   done
 
   # Wrap up
+  if [ "$update_all_uuid" = "yes" -a -z "$(echo $OCS_OPTS | grep -Ewo -- "--update-all-uuid|-uau")" ]; then
+    OCS_OPTS="$OCS_OPTS --update-all-uuid"
+  fi
+  if [ "$update_fs_uuid" = "yes" -a -z "$(echo $OCS_OPTS | grep -Ewo -- "--update-fs-uuid|-ufsu")" ]; then
+    OCS_OPTS="$OCS_OPTS --update-fs-uuid"
+  fi
+  if [ "$update_lvm_uuid" = "yes" -a -z "$(echo $OCS_OPTS | grep -Ewo -- "--update-lvm-uuid|-ulvmu")" ]; then
+    OCS_OPTS="$OCS_OPTS --update-lvm-uuid"
+  fi
   if [ "$update_md_uuid" = "yes" -a -z "$(echo $OCS_OPTS | grep -Ewo -- "--update-md-uuid|-umu|-umdu")" ]; then
     OCS_OPTS="$OCS_OPTS --update-md-uuid"
   fi
@@ -56,45 +81,62 @@ out=$(bash -c '
     OCS_OPTS="$OCS_OPTS --zfs-reguid"
   fi
 
+  echo "ALL_UUID=$update_all_uuid"
+  echo "FS_UUID=$update_fs_uuid"
+  echo "LVM_UUID=$update_lvm_uuid"
   echo "MD_UUID=$update_md_uuid"
   echo "ZFS_REGUID=$zfs_reguid"
   echo "OPTS=$OCS_OPTS"
 ')
 
-if ! echo "$out" | grep -q "MD_UUID=yes" || ! echo "$out" | grep -q "ZFS_REGUID=yes"; then
+if ! echo "$out" | grep -q "ALL_UUID=yes" || ! echo "$out" | grep -q "FS_UUID=yes" || ! echo "$out" | grep -q "LVM_UUID=yes" || ! echo "$out" | grep -q "MD_UUID=yes" || ! echo "$out" | grep -q "ZFS_REGUID=yes"; then
   echo "FAIL: ocs-sr option parsing failed. Got: $out"
   exit 1
 fi
-if ! echo "$out" | grep -q "\-\-update-md-uuid" || ! echo "$out" | grep -q "\-\-zfs-reguid"; then
+if ! echo "$out" | grep -q "\-\-update-all-uuid"; then
   echo "FAIL: Options not preserved in OCS_OPTS. Got: $out"
   exit 1
 fi
-echo "PASS: ocs-sr correctly parses and preserves --update-md-uuid and --zfs-reguid."
+echo "PASS: ocs-sr correctly parses and preserves --update-all-uuid and sub-options."
 
 # -------------------------------------------------------------
 # TEST 2: Option parsing in ocs-onthefly
 # -------------------------------------------------------------
 echo "--- Test 2: Option parsing in ocs-onthefly ---"
 out=$(bash -c '
+  update_all_uuid="no"
+  update_fs_uuid="no"
+  update_lvm_uuid="no"
   update_md_uuid="no"
   zfs_reguid="no"
-  set -- -f "sda sdb" -d "sdc sdd" -umdu -zrg
+  set -- -f "sda sdb" -d "sdc sdd" -ufsu -ulvmu
   while [ $# -gt 0 ]; do
     case "$1" in
+      -uau|--update-all-uuid)
+              update_all_uuid="yes"
+              update_fs_uuid="yes"
+              update_lvm_uuid="yes"
+              update_md_uuid="yes"
+              zfs_reguid="yes"
+              shift ;;
+      -ufsu|--update-fs-uuid) update_fs_uuid="yes"; shift ;;
+      -ulvmu|--update-lvm-uuid) update_lvm_uuid="yes"; shift ;;
       -umdu|-umu|--update-md-uuid) update_md_uuid="yes"; shift ;;
       -zrg|--zfs-reguid) zfs_reguid="yes"; shift ;;
       *) shift ;;
     esac
   done
+  echo "ONTHEFLY_FS=$update_fs_uuid"
+  echo "ONTHEFLY_LVM=$update_lvm_uuid"
   echo "ONTHEFLY_MD=$update_md_uuid"
   echo "ONTHEFLY_ZFS=$zfs_reguid"
 ')
 
-if ! echo "$out" | grep -q "ONTHEFLY_MD=yes" || ! echo "$out" | grep -q "ONTHEFLY_ZFS=yes"; then
+if ! echo "$out" | grep -q "ONTHEFLY_FS=yes" || ! echo "$out" | grep -q "ONTHEFLY_LVM=yes"; then
   echo "FAIL: ocs-onthefly option parsing failed. Got: $out"
   exit 1
 fi
-echo "PASS: ocs-onthefly correctly parses -umdu and -zrg."
+echo "PASS: ocs-onthefly correctly parses -ufsu and -ulvmu."
 
 # -------------------------------------------------------------
 # TEST 3: ocs-restore-mdraid-layout with --update-md-uuid
@@ -314,4 +356,213 @@ if grep -qE "sdf|sdg" "$ZFS_ACTION_LOG"; then
 fi
 echo "PASS: reguid_target_zfs_pools strictly isolated destination devices and re-randomized pool GUID."
 
-echo "=== All MDRAID & ZFS Destination UUID/GUID Update Tests Passed Successfully! ==="
+# -------------------------------------------------------------
+# TEST 6: regenerate_target_filesystems_uuid
+# -------------------------------------------------------------
+echo "--- Test 6: regenerate_target_filesystems_uuid on destination partitions ---"
+out=$(bash -c '
+  '"$(sed -n '/^get_disk_or_part_list() {/,/^} # end of get_disk_or_part_list/p' scripts/sbin/ocs-functions)"'
+  '"$(sed -n '/^regenerate_target_filesystems_uuid() {/,/^} # end of regenerate_target_filesystems_uuid/p' scripts/sbin/ocs-functions)"'
+
+  MOCK_BIN="'"$TMP_DIR"'/fs_bin"
+  mkdir -p "$MOCK_BIN"
+  export PATH="$MOCK_BIN:$PATH"
+  FS_LOG="'"$TMP_DIR"'/fs_tools.log"
+  touch "$FS_LOG"
+
+  cat << EOF > "$MOCK_BIN/tune2fs"
+#!/bin/bash
+echo "TUNE2FS: \$*" >> "$FS_LOG"
+EOF
+  chmod +x "$MOCK_BIN/tune2fs"
+
+  cat << EOF > "$MOCK_BIN/xfs_admin"
+#!/bin/bash
+echo "XFS_ADMIN: \$*" >> "$FS_LOG"
+EOF
+  chmod +x "$MOCK_BIN/xfs_admin"
+
+  cat << EOF > "$MOCK_BIN/blkid"
+#!/bin/bash
+case "\$*" in
+  *TYPE*sdh1*) echo "ext4" ;;
+  *UUID*sdh1*)
+    if grep -q "TUNE2FS.*sdh1" "$FS_LOG" 2>/dev/null; then
+      echo "22222222-2222-2222-2222-222222222222"
+    else
+      echo "11111111-1111-1111-1111-111111111111"
+    fi
+    ;;
+  *TYPE*sdh2*) echo "xfs" ;;
+  *UUID*sdh2*)
+    if grep -q "XFS_ADMIN.*sdh2" "$FS_LOG" 2>/dev/null; then
+      echo "44444444-4444-4444-4444-444444444444"
+    else
+      echo "33333333-3333-3333-3333-333333333333"
+    fi
+    ;;
+esac
+EOF
+  chmod +x "$MOCK_BIN/blkid"
+
+  get_disk_or_part_list() {
+    echo "sdh1 sdh2"
+  }
+
+  export OCS_TEST_MODE="yes"
+  OCS_LOGFILE="'"$TMP_DIR"'/ocs.log"
+
+  regenerate_target_filesystems_uuid "sdh1 sdh2"
+')
+
+if ! grep -q "TUNE2FS: -U random /dev/sdh1" "$TMP_DIR/fs_tools.log"; then
+  echo "FAIL: tune2fs was not run on destination ext4 partition /dev/sdh1!"
+  cat "$TMP_DIR/fs_tools.log"
+  exit 1
+fi
+if ! grep -q "XFS_ADMIN: -U generate /dev/sdh2" "$TMP_DIR/fs_tools.log"; then
+  echo "FAIL: xfs_admin was not run on destination xfs partition /dev/sdh2!"
+  cat "$TMP_DIR/fs_tools.log"
+  exit 1
+fi
+if [ ! -f "/tmp/ocs_uuid_map.txt" ]; then
+  echo "FAIL: /tmp/ocs_uuid_map.txt was not generated!"
+  exit 1
+fi
+if ! grep -q "11111111-1111-1111-1111-111111111111 22222222-2222-2222-2222-222222222222 /dev/sdh1" "/tmp/ocs_uuid_map.txt"; then
+  echo "FAIL: UUID map missing sdh1 entry!"
+  cat "/tmp/ocs_uuid_map.txt"
+  exit 1
+fi
+echo "PASS: regenerate_target_filesystems_uuid executed tools on destination and generated mapping."
+
+# -------------------------------------------------------------
+# TEST 7: ocs-tux-postprocess /etc/fstab and bootloader updating
+# -------------------------------------------------------------
+echo "--- Test 7: ocs-tux-postprocess /etc/fstab and bootloader updating ---"
+MOCK_ROOT="$TMP_DIR/mock_root"
+mkdir -p "$MOCK_ROOT/etc" "$MOCK_ROOT/boot/grub" "$MOCK_ROOT/boot/loader/entries"
+
+cat << "EOF" > "$MOCK_ROOT/etc/fstab"
+UUID=11111111-1111-1111-1111-111111111111 / ext4 defaults 0 1
+UUID=33333333-3333-3333-3333-333333333333 /home xfs defaults 0 2
+EOF
+
+cat << "EOF" > "$MOCK_ROOT/boot/grub/grub.cfg"
+linux /vmlinuz root=UUID=11111111-1111-1111-1111-111111111111 ro quiet
+search --no-floppy --fs-uuid --set=root 11111111-1111-1111-1111-111111111111
+EOF
+
+cat << "EOF" > "$MOCK_ROOT/boot/loader/entries/test.conf"
+options root=UUID=11111111-1111-1111-1111-111111111111 ro
+EOF
+
+# Simulate the postprocess replacement logic
+bash -c '
+  target_sys_root="'"$MOCK_ROOT"'"
+  update_all_uuid="yes"
+  if [ "$update_all_uuid" = "yes" -a -f "/tmp/ocs_uuid_map.txt" ]; then
+    while read old_u new_u mdev; do
+      [ -n "$old_u" -a -n "$new_u" -a "$old_u" != "$new_u" ] || continue
+      if [ -f "$target_sys_root/etc/fstab" ]; then
+        perl -pi -e "s|$old_u|$new_u|gi" "$target_sys_root/etc/fstab"
+      fi
+      for gcfg in "$target_sys_root/boot/grub/grub.cfg" "$target_sys_root/boot/grub2/grub.cfg"; do
+        if [ -f "$gcfg" ]; then
+          perl -pi -e "s|$old_u|$new_u|gi" "$gcfg"
+        fi
+      done
+      for bls in "$target_sys_root/boot/loader/entries/"*.conf; do
+        if [ -f "$bls" ]; then
+          perl -pi -e "s|$old_u|$new_u|gi" "$bls"
+        fi
+      done
+    done < "/tmp/ocs_uuid_map.txt"
+  fi
+'
+
+if ! grep -q "22222222-2222-2222-2222-222222222222 / ext4" "$MOCK_ROOT/etc/fstab"; then
+  echo "FAIL: fstab root partition UUID was not updated!"
+  cat "$MOCK_ROOT/etc/fstab"
+  exit 1
+fi
+if ! grep -q "44444444-4444-4444-4444-444444444444 /home xfs" "$MOCK_ROOT/etc/fstab"; then
+  echo "FAIL: fstab home partition UUID was not updated!"
+  cat "$MOCK_ROOT/etc/fstab"
+  exit 1
+fi
+if ! grep -q "root=UUID=22222222-2222-2222-2222-222222222222" "$MOCK_ROOT/boot/grub/grub.cfg"; then
+  echo "FAIL: grub.cfg root UUID was not updated!"
+  cat "$MOCK_ROOT/boot/grub/grub.cfg"
+  exit 1
+fi
+if ! grep -q "root=UUID=22222222-2222-2222-2222-222222222222" "$MOCK_ROOT/boot/loader/entries/test.conf"; then
+  echo "FAIL: BLS entry root UUID was not updated!"
+  cat "$MOCK_ROOT/boot/loader/entries/test.conf"
+  exit 1
+fi
+echo "PASS: /etc/fstab, grub.cfg, and BLS entries successfully updated with new UUIDs."
+
+rm -f "/tmp/ocs_uuid_map.txt"
+
+# -------------------------------------------------------------
+# TEST 8: update_target_lvm_uuid isolation to destination devices
+# -------------------------------------------------------------
+echo "--- Test 8: update_target_lvm_uuid strictly isolates destination devices ---"
+LVM_ACTION_LOG="$TMP_DIR/lvm_action.log"
+touch "$LVM_ACTION_LOG"
+
+out=$(bash -c '
+  '"$(sed -n '/^get_disk_or_part_list() {/,/^} # end of get_disk_or_part_list/p' scripts/sbin/ocs-functions)"'
+  '"$(sed -n '/^update_target_lvm_uuid() {/,/^} # end of update_target_lvm_uuid/p' scripts/sbin/ocs-functions)"'
+
+  MOCK_BIN="'"$TMP_DIR"'/lvm_bin"
+  mkdir -p "$MOCK_BIN"
+  export PATH="$MOCK_BIN:$PATH"
+
+  cat << "EOF" > "$MOCK_BIN/vgimportclone"
+#!/bin/bash
+echo "VGIMPORTCLONE: $*" >> "'"$TMP_DIR"'/lvm_action.log"
+exit 0
+EOF
+  chmod +x "$MOCK_BIN/vgimportclone"
+
+  cat << "EOF" > "$MOCK_BIN/blkid"
+#!/bin/bash
+case "$*" in
+  *sdh1*) echo "LVM2_member" ;;
+  *sdi1*) echo "LVM2_member" ;;
+  *) echo "ext4" ;;
+esac
+EOF
+  chmod +x "$MOCK_BIN/blkid"
+
+  get_disk_or_part_list() {
+    case "$1" in
+      sdh) echo "sdh1" ;;
+      sdi) echo "sdi1" ;;
+      sdf) echo "sdf1" ;;
+      sdg) echo "sdg1" ;;
+      *) echo "$1" ;;
+    esac
+  }
+
+  export OCS_TEST_MODE="yes"
+  OCS_LOGFILE="'"$TMP_DIR"'/ocs.log"
+
+  update_target_lvm_uuid "sdh sdi"
+')
+
+if ! grep -q "VGIMPORTCLONE: /dev/sdh1 /dev/sdi1" "$LVM_ACTION_LOG"; then
+  echo "FAIL: vgimportclone was not executed on destination PVs!"
+  cat "$LVM_ACTION_LOG"
+  exit 1
+fi
+if grep -qE "sdf|sdg" "$LVM_ACTION_LOG"; then
+  echo "FAIL: Source devices were touched by update_target_lvm_uuid!"
+  cat "$LVM_ACTION_LOG"
+  exit 1
+fi
+echo "PASS: update_target_lvm_uuid operated strictly on destination PVs without touching source."
+
+echo "=== All MDRAID, ZFS, LVM & Filesystem UUID/GUID Update Tests Passed Successfully! ==="

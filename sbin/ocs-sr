@@ -58,6 +58,12 @@ update_efi_nvram=""
 update_md_uuid="no"
 # Flag to re-randomize ZFS pool GUID on destination
 zfs_reguid="no"
+# Flag to re-randomize filesystem UUIDs on destination
+update_fs_uuid="no"
+# Flag to re-randomize LVM PV/VG UUIDs on destination
+update_lvm_uuid="no"
+# Flag to re-randomize all UUIDs/GUIDs (filesystems, LVM, MDRAID, ZFS) on destination
+update_all_uuid="no"
 #
 nfs_restart="no"
 always_restore="no"
@@ -627,12 +633,25 @@ parse_ocs_sr_cmd_options_with_dash() {
     -j2|--clone-hidden-data)
 	    clone_hidden_data="yes"
 	    shift; n_shift=$((n_shift+1));;
+    -uau|--update-all-uuid)
+            update_all_uuid="yes"
+            update_fs_uuid="yes"
+            update_lvm_uuid="yes"
+            update_md_uuid="yes"
+            zfs_reguid="yes"
+            shift; n_shift=$((n_shift+1));;
+    -ufsu|--update-fs-uuid)
+            update_fs_uuid="yes"
+            shift; n_shift=$((n_shift+1));;
+    -ulvmu|--update-lvm-uuid)
+            update_lvm_uuid="yes"
+            shift; n_shift=$((n_shift+1));;
     -umdu|-umu|--update-md-uuid)
             update_md_uuid="yes"
-	    shift; n_shift=$((n_shift+1));;
+            shift; n_shift=$((n_shift+1));;
     -zrg|--zfs-reguid)
             zfs_reguid="yes"
-	    shift; n_shift=$((n_shift+1));;
+            shift; n_shift=$((n_shift+1));;
     -icrc|--icrc)
 	    do_partclone_crc_check="no"
 	    shift; n_shift=$((n_shift+1));;
@@ -973,6 +992,15 @@ wrap_up_opt() {
        -z "$(echo $OCS_OPTS | grep -Ewo -- "-p")" ]
   then
        OCS_OPTS="$OCS_OPTS -p $postaction"
+  fi
+  if [ "$update_all_uuid" = "yes" -a -z "$(echo $OCS_OPTS | grep -Ewo -- "--update-all-uuid|-uau")" ]; then
+       OCS_OPTS="$OCS_OPTS --update-all-uuid"
+  fi
+  if [ "$update_fs_uuid" = "yes" -a -z "$(echo $OCS_OPTS | grep -Ewo -- "--update-fs-uuid|-ufsu")" ]; then
+       OCS_OPTS="$OCS_OPTS --update-fs-uuid"
+  fi
+  if [ "$update_lvm_uuid" = "yes" -a -z "$(echo $OCS_OPTS | grep -Ewo -- "--update-lvm-uuid|-ulvmu")" ]; then
+       OCS_OPTS="$OCS_OPTS --update-lvm-uuid"
   fi
   if [ "$update_md_uuid" = "yes" -a -z "$(echo $OCS_OPTS | grep -Ewo -- "--update-md-uuid|-umu|-umdu")" ]; then
        OCS_OPTS="$OCS_OPTS --update-md-uuid"

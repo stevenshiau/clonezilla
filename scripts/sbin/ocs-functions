@@ -12587,10 +12587,18 @@ task_restoreparts() {
     echo $msg_delimiter_star_line | tee --append ${OCS_LOGFILE}
   fi
 
+  # Regenerate filesystem UUIDs on destination partitions if requested
+  if [ "$update_fs_uuid" = "yes" -o "$update_all_uuid" = "yes" ]; then
+    regenerate_target_filesystems_uuid "$active_target_parts $target_logv"
+    echo $msg_delimiter_star_line | tee --append ${OCS_LOGFILE}
+  fi
+
   # Remove the udev MAC address records on the restored GNU/Linux
-  if [ "$do_rm_hardware_record" = "yes" ]; then
-    echo "Running: ocs-tux-postprocess $active_target_parts $target_logv" | tee --append $OCS_LOGFILE
-    ocs-tux-postprocess $active_target_parts $target_logv | tee --append $OCS_LOGFILE
+  if [ "$do_rm_hardware_record" = "yes" -o "$update_fs_uuid" = "yes" -o "$update_all_uuid" = "yes" ]; then
+    local tux_opts=""
+    [ "$update_fs_uuid" = "yes" -o "$update_all_uuid" = "yes" ] && tux_opts="--update-all-uuid"
+    echo "Running: ocs-tux-postprocess $tux_opts $active_target_parts $target_logv" | tee --append $OCS_LOGFILE
+    ocs-tux-postprocess $tux_opts $active_target_parts $target_logv | tee --append $OCS_LOGFILE
     echo $msg_delimiter_star_line | tee --append $OCS_LOGFILE
   fi
 
@@ -12758,13 +12766,18 @@ task_restoreparts() {
     done < "$target_dir_fullpath/md_tgt_map.info"
   fi
 
-  # If update_md_uuid is requested, ensure destination MDRAID array UUIDs are updated
-  if [ "$update_md_uuid" = "yes" ]; then
+  # If update_lvm_uuid or update_all_uuid is requested, update destination LVM UUIDs
+  if [ "$update_lvm_uuid" = "yes" -o "$update_all_uuid" = "yes" ]; then
+    update_target_lvm_uuid "$target_hd $target_parts"
+  fi
+
+  # If update_md_uuid or update_all_uuid is requested, ensure destination MDRAID array UUIDs are updated
+  if [ "$update_md_uuid" = "yes" -o "$update_all_uuid" = "yes" ]; then
     update_target_mdraid_uuid "$target_hd $target_parts" "$target_dir_fullpath"
   fi
 
-  # If zfs_reguid is requested, re-randomize ZFS pool GUIDs on destination device(s)
-  if [ "$zfs_reguid" = "yes" ]; then
+  # If zfs_reguid or update_all_uuid is requested, re-randomize ZFS pool GUIDs on destination device(s)
+  if [ "$zfs_reguid" = "yes" -o "$update_all_uuid" = "yes" ]; then
     reguid_target_zfs_pools "$target_hd $target_parts"
   fi
 
@@ -13371,6 +13384,9 @@ USAGE_common_restore(){
     echo " -cb2, -cb, --check-b2sum  Check the BLAKE2 checksum for the image. To use this option, you must enable -cb2|-cb|--gen-b2sum option when the image is saved. Note! It might take a lot of time to check if the image size is large."
     echo " -cb3, --check-b3sum  Check the BLAKE3 checksum for the image. To use this option, you must enable -cb3|--gen-b3sum option when the image is saved. Note! It might take a lot of time to check if the image size is large."
     echo " -cmf, --chk-chksum-for-files-in-dev   Check the checksum for the files in the device. To use this option, you must enable -gmf|--gen-chksum-for-files-in-dev when the image is saved. Note! (1) The file system must be supported by Linux kernel so that it can be mounted as read-only to check the files. (2) It might take a lot of time to check if there are many files in the source device."
+    echo " -uau, --update-all-uuid  Re-randomize all UUIDs/GUIDs (filesystems, LVM, MDRAID, ZFS) on destination device(s) and update /etc/fstab and bootloader entries."
+    echo " -ufsu, --update-fs-uuid  Re-randomize filesystem UUIDs on destination device(s) and update /etc/fstab and bootloader entries."
+    echo " -ulvmu, --update-lvm-uuid  Re-randomize LVM PV and VG UUIDs on destination device(s) after restore/cloning."
     echo " -umdu, -umu, --update-md-uuid  Re-randomize MDRAID array UUID on destination device(s) after restore/cloning."
     echo " -zrg, --zfs-reguid  Re-randomize ZFS pool GUID on destination device(s) after restore/cloning."
     echo " -srel, --save-restore-error-log  Save the error log file in the image dir. By default the log file won't be saved when error occurs."
@@ -21396,6 +21412,52 @@ get_disk_or_part_list() {
   echo "$part_list"
 } # end of get_disk_or_part_list
 #
+update_target_lvm_uuid() {
+  # Function to update LVM PV and VG UUIDs on destination member devices.
+  # Operates strictly on destination devices, guaranteeing source devices are untouched.
+  local target_devs="$1"
+  local tgt_d tgt_p pv
+  if ! type lvm &>/dev/null && [ "$OCS_TEST_MODE" != "yes" ]; then
+    return 0
+  fi
+
+  local target_partitions=""
+  for tgt_d in $target_devs; do
+    tgt_d="${tgt_d#/dev/}"
+    local p_items="$(get_disk_or_part_list "$tgt_d")"
+    target_partitions="$target_partitions $p_items"
+  done
+  target_partitions="$(echo $target_partitions | tr ' ' '\n' | sort -u | tr '\n' ' ' | xargs)"
+
+  # Find all target members that are LVM PVs
+  local tgt_pvs=""
+  for tgt_p in $target_partitions; do
+    if [ -b "/dev/$tgt_p" -o -e "/dev/$tgt_p" -o "$OCS_TEST_MODE" = "yes" ]; then
+      local blk_type="$(LC_ALL=C blkid -s TYPE -o value "/dev/$tgt_p" 2>/dev/null || true)"
+      if [ "$blk_type" = "LVM2_member" -o "$blk_type" = "lvm2_member" ]; then
+        tgt_pvs="$tgt_pvs /dev/$tgt_p"
+      fi
+    fi
+  done
+
+  if [ -z "$tgt_pvs" ]; then
+    return 0
+  fi
+
+  echo "Updating LVM UUID on destination Physical Volume(s): $tgt_pvs..." | tee --append $OCS_LOGFILE
+
+  # If vgimportclone is available, it is the standard tool to re-UUID cloned PVs and VGs
+  if type vgimportclone &>/dev/null; then
+    echo "Running vgimportclone on target PV(s)..." | tee --append $OCS_LOGFILE
+    vgimportclone $tgt_pvs 2>&1 | tee --append $OCS_LOGFILE || true
+  elif type pvchange &>/dev/null; then
+    for pv in $tgt_pvs; do
+      echo "Running pvchange -u on $pv..." | tee --append $OCS_LOGFILE
+      pvchange -u "$pv" 2>/dev/null || true
+    done
+  fi
+} # end of update_target_lvm_uuid
+#
 update_target_mdraid_uuid() {
   # Function to update MDRAID UUID on destination member devices.
   # Operates strictly on destination devices, guaranteeing source devices are untouched.
@@ -21544,4 +21606,80 @@ reguid_target_zfs_pools() {
   done
   rm -rf "$tgt_vdev_dir"
 } # end of reguid_target_zfs_pools
+#
+regenerate_target_filesystems_uuid() {
+  # Function to regenerate filesystem UUIDs on destination partitions.
+  # Operates strictly on destination block devices, guaranteeing source devices are untouched.
+  local target_devs="$1"
+  local tgt_d tgt_p
+  local uuid_map_file="/tmp/ocs_uuid_map.txt"
+  rm -f "$uuid_map_file"
+
+  echo "Re-randomizing filesystem UUIDs on destination partition(s)..." | tee --append $OCS_LOGFILE
+
+  local target_partitions=""
+  for tgt_d in $target_devs; do
+    tgt_d="${tgt_d#/dev/}"
+    local p_items="$(get_disk_or_part_list "$tgt_d")"
+    target_partitions="$target_partitions $p_items"
+  done
+  target_partitions="$(echo $target_partitions | tr ' ' '\n' | sort -u | tr '\n' ' ' | xargs)"
+
+  for tgt_p in $target_partitions; do
+    [ -b "/dev/$tgt_p" -o -e "/dev/$tgt_p" -o "$OCS_TEST_MODE" = "yes" ] || continue
+    local fs_type="$(LC_ALL=C blkid -s TYPE -o value "/dev/$tgt_p" 2>/dev/null || true)"
+    local old_uuid="$(LC_ALL=C blkid -s UUID -o value "/dev/$tgt_p" 2>/dev/null || true)"
+    local new_uuid=""
+
+    case "$fs_type" in
+      ext2|ext3|ext4)
+        if type tune2fs &>/dev/null; then
+          echo "Generating new UUID for $fs_type partition /dev/$tgt_p..." | tee --append $OCS_LOGFILE
+          tune2fs -U random "/dev/$tgt_p" &>/dev/null || true
+          new_uuid="$(LC_ALL=C blkid -s UUID -o value "/dev/$tgt_p" 2>/dev/null || true)"
+        fi
+        ;;
+      xfs)
+        if type xfs_admin &>/dev/null; then
+          echo "Generating new UUID for XFS partition /dev/$tgt_p..." | tee --append $OCS_LOGFILE
+          xfs_admin -U generate "/dev/$tgt_p" &>/dev/null || true
+          new_uuid="$(LC_ALL=C blkid -s UUID -o value "/dev/$tgt_p" 2>/dev/null || true)"
+        fi
+        ;;
+      btrfs)
+        if type btrfstune &>/dev/null; then
+          echo "Generating new metadata UUID for Btrfs partition /dev/$tgt_p..." | tee --append $OCS_LOGFILE
+          btrfstune -m "/dev/$tgt_p" &>/dev/null || true
+          new_uuid="$(LC_ALL=C blkid -s UUID -o value "/dev/$tgt_p" 2>/dev/null || true)"
+        fi
+        ;;
+      f2fs)
+        if type f2fstune &>/dev/null && [ -r /proc/sys/kernel/random/uuid ]; then
+          new_uuid="$(cat /proc/sys/kernel/random/uuid 2>/dev/null || true)"
+          if [ -n "$new_uuid" ]; then
+            echo "Generating new UUID for F2FS partition /dev/$tgt_p..." | tee --append $OCS_LOGFILE
+            f2fstune -u "$new_uuid" "/dev/$tgt_p" &>/dev/null || true
+          fi
+        fi
+        ;;
+      swap)
+        if type mkswap &>/dev/null && [ -r /proc/sys/kernel/random/uuid ]; then
+          new_uuid="$(cat /proc/sys/kernel/random/uuid 2>/dev/null || true)"
+          local sw_label="$(LC_ALL=C blkid -s LABEL -o value "/dev/$tgt_p" 2>/dev/null || true)"
+          local lbl_opt=""
+          [ -n "$sw_label" ] && lbl_opt="-L $sw_label"
+          if [ -n "$new_uuid" ]; then
+            echo "Generating new UUID for swap partition /dev/$tgt_p..." | tee --append $OCS_LOGFILE
+            mkswap -U "$new_uuid" $lbl_opt "/dev/$tgt_p" &>/dev/null || true
+          fi
+        fi
+        ;;
+    esac
+
+    if [ -n "$old_uuid" -a -n "$new_uuid" -a "$old_uuid" != "$new_uuid" ]; then
+      echo "$old_uuid $new_uuid /dev/$tgt_p" >> "$uuid_map_file"
+      echo "  -> /dev/$tgt_p UUID changed: $old_uuid -> $new_uuid" | tee --append $OCS_LOGFILE
+    fi
+  done
+} # end of regenerate_target_filesystems_uuid
 

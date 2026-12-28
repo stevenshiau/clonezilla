@@ -280,6 +280,33 @@ rm_udev_persistent_record() {
             fi
           fi
         fi
+        # Update /etc/fstab and bootloader entries with newly generated UUIDs
+        if [ "$update_all_uuid" = "yes" -a -f "/tmp/ocs_uuid_map.txt" ]; then
+          echo "Updating /etc/fstab and bootloader entries in $target_sys_root with new UUIDs..."
+          while read old_u new_u mdev; do
+            [ -n "$old_u" -a -n "$new_u" -a "$old_u" != "$new_u" ] || continue
+            # Update /etc/fstab
+            if [ -f "$target_sys_root/etc/fstab" ]; then
+              perl -pi -e "s|$old_u|$new_u|gi" "$target_sys_root/etc/fstab"
+            fi
+            # Update /boot/grub/grub.cfg or /boot/grub2/grub.cfg
+            for gcfg in "$target_sys_root/boot/grub/grub.cfg" "$target_sys_root/boot/grub2/grub.cfg"; do
+              if [ -f "$gcfg" ]; then
+                perl -pi -e "s|$old_u|$new_u|gi" "$gcfg"
+              fi
+            done
+            # Update BLS loader entries
+            for bls in "$target_sys_root/boot/loader/entries/"*.conf; do
+              if [ -f "$bls" ]; then
+                perl -pi -e "s|$old_u|$new_u|gi" "$bls"
+              fi
+            done
+            # Update /etc/default/grub (resume=UUID=...)
+            if [ -f "$target_sys_root/etc/default/grub" ]; then
+              perl -pi -e "s|$old_u|$new_u|gi" "$target_sys_root/etc/default/grub"
+            fi
+          done < "/tmp/ocs_uuid_map.txt"
+        fi
         [ "$mrc" -eq 0 ] && unmount_wait_and_try $target_p
         [ -d "$hd_img" -a -n "$hd_img" ] && rmdir $hd_img
 	;;
@@ -300,9 +327,11 @@ ocs=`basename $ocs_file`
 remove_udev_cd="true"
 remove_udev_nic="true"
 remove_dbus_machine_id="true"
+update_all_uuid="no"
 #
 while [ $# -gt 0 ]; do
  case "$1" in
+   -uau|--update-all-uuid) update_all_uuid="yes"; shift;;
    -c|--cd-only) remove_udev_cd="true"
                  remove_udev_nic="false"
                  remove_dbus_machine_id="false"
