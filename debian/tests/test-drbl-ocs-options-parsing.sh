@@ -256,8 +256,8 @@ fi
 
 # Test 11: Verify -rvds and -irvdd are present in drbl-functions checklist menus
 echo "Testing presence of -rvds and -irvdd in drbl-functions checklist menus..."
-DRBL_FUNC_PATH="${DRBL_SCRIPT_PATH:-/usr/share/drbl}/sbin/drbl-functions"
-[ ! -f "$DRBL_FUNC_PATH" ] && DRBL_FUNC_PATH="/root/drbl/scripts/sbin/drbl-functions"
+DRBL_FUNC_PATH="/root/drbl/scripts/sbin/drbl-functions"
+[ ! -f "$DRBL_FUNC_PATH" ] && DRBL_FUNC_PATH="${DRBL_SCRIPT_PATH:-/usr/share/drbl}/sbin/drbl-functions"
 
 if ! grep -qE '"-rvds[[:space:]]+"' "$DRBL_FUNC_PATH"; then
   echo "FAIL: -rvds option missing from checklist in $DRBL_FUNC_PATH!"
@@ -268,6 +268,20 @@ if ! grep -qE '"-irvdd"' "$DRBL_FUNC_PATH"; then
   echo "FAIL: -irvdd option missing from checklist in $DRBL_FUNC_PATH!"
   exit 1
 fi
+
+# Test 12: Verify -uau, -ufsu, -ulvmu, -umdu, and -zrg are parsed by drbl-ocs and present in drbl-functions
+echo "Testing -uau, -ufsu, -ulvmu, -umdu, -zrg in drbl-ocs and drbl-functions..."
+res=$(test_parse -uau -ufsu -ulvmu -umdu -zrg)
+for opt in "-uau" "-ufsu" "-ulvmu" "-umdu" "-zrg"; do
+  if [[ "$res" != *"$opt"* ]]; then
+    echo "FAIL: $opt not added to OCS_OPT (got: $res)"
+    exit 1
+  fi
+  if ! grep -qE "\"$opt\"" "$DRBL_FUNC_PATH"; then
+    echo "FAIL: $opt option missing from checklist in $DRBL_FUNC_PATH!"
+    exit 1
+  fi
+done
 
 echo "PASS: All options parsed and verified successfully!"
 exit 0
