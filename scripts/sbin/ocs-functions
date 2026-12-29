@@ -11978,7 +11978,11 @@ task_restoreparts() {
       sleep 3
       # 2. Rebuild the RAID arrays and their internal sub-partitions
       local update_md_uuid_opt=""
-      [ "$update_md_uuid" = "yes" ] && update_md_uuid_opt="--update-md-uuid"
+      local target_mdraid_uuid_updated="no"
+      if [ "$update_md_uuid" = "yes" -o "$update_all_uuid" = "yes" ]; then
+        update_md_uuid_opt="--update-md-uuid"
+        target_mdraid_uuid_updated="yes"
+      fi
       ocs-restore-mdraid-layout -b $update_md_uuid_opt "$target_dir_fullpath" $target_hd | tee --append $OCS_LOGFILE
       # 3. Give the kernel time to populate the new virtual /dev/mdXpY block devices
       udevadm settle
@@ -12594,6 +12598,20 @@ task_restoreparts() {
     echo $msg_delimiter_star_line | tee --append ${OCS_LOGFILE}
   fi
 
+  # If update_lvm_uuid or update_all_uuid is requested, update destination LVM UUIDs
+  if [ "$update_lvm_uuid" = "yes" -o "$update_all_uuid" = "yes" ]; then
+    update_target_lvm_uuid "$target_hd $target_parts"
+    echo $msg_delimiter_star_line | tee --append ${OCS_LOGFILE}
+  fi
+
+  # If update_md_uuid or update_all_uuid is requested and arrays were not already created with new UUID, update them now
+  if [ "$update_md_uuid" = "yes" -o "$update_all_uuid" = "yes" ]; then
+    if [ "$target_mdraid_uuid_updated" != "yes" ]; then
+      update_target_mdraid_uuid "$target_hd $target_parts" "$target_dir_fullpath"
+      echo $msg_delimiter_star_line | tee --append ${OCS_LOGFILE}
+    fi
+  fi
+
   # Remove the udev MAC address records on the restored GNU/Linux
   if [ "$do_rm_hardware_record" = "yes" -o "$update_fs_uuid" = "yes" -o "$update_all_uuid" = "yes" ]; then
     local tux_opts=""
@@ -12765,16 +12783,6 @@ task_restoreparts() {
         fi
       fi
     done < "$target_dir_fullpath/md_tgt_map.info"
-  fi
-
-  # If update_lvm_uuid or update_all_uuid is requested, update destination LVM UUIDs
-  if [ "$update_lvm_uuid" = "yes" -o "$update_all_uuid" = "yes" ]; then
-    update_target_lvm_uuid "$target_hd $target_parts"
-  fi
-
-  # If update_md_uuid or update_all_uuid is requested, ensure destination MDRAID array UUIDs are updated
-  if [ "$update_md_uuid" = "yes" -o "$update_all_uuid" = "yes" ]; then
-    update_target_mdraid_uuid "$target_hd $target_parts" "$target_dir_fullpath"
   fi
 
   # If zfs_reguid or update_all_uuid is requested, re-randomize ZFS pool GUIDs on destination device(s)
@@ -21531,6 +21539,8 @@ update_target_mdraid_uuid() {
       mdadm --stop "$tmp_md" 2>/dev/null || true
     fi
   done
+  # Re-assemble the updated arrays under their normal device names so they are active for ocs-update-initrd
+  mdadm -A --scan 2>/dev/null || true
 } # end of update_target_mdraid_uuid
 #
 reguid_target_zfs_pools() {

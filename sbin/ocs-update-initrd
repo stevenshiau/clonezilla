@@ -284,6 +284,10 @@ do_run_update_initrd_from_restored_os() {
         if [ "$has_mdraid" = "yes" ] && ! grep -qE "(^|[[:space:]])rd\.auto=1([[:space:]]|$)" "$entry_f"; then
           sed -i -E '/^[[:space:]]*options[[:space:]]/ s/$/ rd.auto=1/' "$entry_f"
         fi
+        # First remove any stale rd.md.uuid= parameters so dracut does not wait for non-existent arrays
+        if [ "$has_mdraid" = "yes" ]; then
+          sed -i -E 's/[[:space:]]+rd\.md\.uuid=[^[:space:]"]+//g' "$entry_f"
+        fi
         for muuid in $all_md_uuids; do
           if ! grep -q "$muuid" "$entry_f"; then
             sed -i -E "/^[[:space:]]*options[[:space:]]/ s/$/ rd.md.uuid=$muuid/" "$entry_f"
@@ -301,6 +305,9 @@ do_run_update_initrd_from_restored_os() {
       if [ "$has_mdraid" = "yes" ] && ! grep -qE "(^|[[:space:]])rd\.auto=1([[:space:]]|$)" "$target_root/etc/default/grub"; then
         sed -i -E '/^[[:space:]]*GRUB_CMDLINE_LINUX=/ s/"$/ rd.auto=1"/' "$target_root/etc/default/grub"
       fi
+      if [ "$has_mdraid" = "yes" ]; then
+        sed -i -E '/^[[:space:]]*GRUB_CMDLINE_LINUX=/ s/[[:space:]]+rd\.md\.uuid=[^[:space:]"]+//g' "$target_root/etc/default/grub"
+      fi
       for muuid in $all_md_uuids; do
         if ! grep -q "$muuid" "$target_root/etc/default/grub"; then
           sed -i -E "/^[[:space:]]*GRUB_CMDLINE_LINUX=/ s/\"$/ rd.md.uuid=$muuid\"/" "$target_root/etc/default/grub"
@@ -308,13 +315,23 @@ do_run_update_initrd_from_restored_os() {
       done
     fi
     # Ensure DEVICE line in mdadm.conf does not exclude nvme or other converted partitions
+    # and update ARRAY definitions with active array UUIDs
     if [ "$has_mdraid" = "yes" ]; then
+      local cur_md_scan=""
+      if type mdadm &>/dev/null; then
+        cur_md_scan="$(mdadm --detail --scan 2>/dev/null || true)"
+      fi
       for mdconf in "$target_root/etc/mdadm.conf" "$target_root/etc/mdadm/mdadm.conf"; do
         if [ -f "$mdconf" ]; then
           if grep -qE "^[[:space:]]*DEVICE[[:space:]]" "$mdconf" 2>/dev/null; then
             if ! grep -qE "partitions|nvme" "$mdconf" 2>/dev/null; then
               sed -i -E 's/^[[:space:]]*DEVICE[[:space:]].*/DEVICE partitions/' "$mdconf"
             fi
+          fi
+          if [ -n "$cur_md_scan" ]; then
+            # Comment out stale ARRAY definitions and append current active array scan
+            sed -i -E 's/^[[:space:]]*ARRAY[[:space:]]/#& # Replaced by Clonezilla: /' "$mdconf"
+            echo "$cur_md_scan" >> "$mdconf"
           fi
         fi
       done
