@@ -565,4 +565,58 @@ if grep -qE "sdf|sdg" "$LVM_ACTION_LOG"; then
 fi
 echo "PASS: update_target_lvm_uuid operated strictly on destination PVs without touching source."
 
+# -------------------------------------------------------------
+# TEST 9: update_target_esp_and_bootloader_uuid updates ESP grub.cfg
+# -------------------------------------------------------------
+echo "--- Test 9: update_target_esp_and_bootloader_uuid updates EFI/debian/grub.cfg ---"
+MOCK_ESP="$TMP_DIR/mock_esp"
+mkdir -p "$MOCK_ESP/EFI/debian"
+cat << "EOF" > "$MOCK_ESP/EFI/debian/grub.cfg"
+search.fs_uuid 85105985-ee76-444e-879d-caf8c9f707bd root
+set prefix=($root)'/boot/grub'
+configfile $prefix/grub.cfg
+EOF
+
+MOCK_MAP="$TMP_DIR/test9_map.txt"
+cat << "EOF" > "$MOCK_MAP"
+85105985-ee76-444e-879d-caf8c9f707bd 8887878f-a607-4d71-896e-6aa60c5d603e /dev/nvme0n6p2
+EOF
+
+bash -c '
+  '"$(sed -n '/^update_target_esp_and_bootloader_uuid() {/,/^} # end of update_target_esp_and_bootloader_uuid/p' scripts/sbin/ocs-functions)"'
+
+  MOCK_BIN="'"$TMP_DIR"'/esp_bin"
+  mkdir -p "$MOCK_BIN"
+  export PATH="$MOCK_BIN:$PATH"
+
+  cat << "EOF" > "$MOCK_BIN/blkid"
+#!/bin/bash
+echo "vfat"
+EOF
+  chmod +x "$MOCK_BIN/blkid"
+
+  # Mock mount so it mounts MOCK_ESP
+  mount() {
+    cp -r "'"$MOCK_ESP"'"/* "$2"/ 2>/dev/null || true
+    return 0
+  }
+  umount() {
+    cp -r "$1"/* "'"$MOCK_ESP"'"/ 2>/dev/null || true
+    return 0
+  }
+  export -f mount umount
+
+  export OCS_TEST_MODE="yes"
+  OCS_LOGFILE="'"$TMP_DIR"'/ocs.log"
+
+  update_target_esp_and_bootloader_uuid "nvme0n6p1" "'"$MOCK_MAP"'"
+'
+
+if ! grep -q "search.fs_uuid 8887878f-a607-4d71-896e-6aa60c5d603e root" "$MOCK_ESP/EFI/debian/grub.cfg"; then
+  echo "FAIL: EFI/debian/grub.cfg was not updated with new root UUID!"
+  cat "$MOCK_ESP/EFI/debian/grub.cfg"
+  exit 1
+fi
+echo "PASS: EFI/debian/grub.cfg on the ESP successfully updated with the new root UUID."
+
 echo "=== All MDRAID, ZFS, LVM & Filesystem UUID/GUID Update Tests Passed Successfully! ==="

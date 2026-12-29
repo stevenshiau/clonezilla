@@ -102,6 +102,26 @@ USAGE() {
     echo
 } # end of USAGE
 
+update_esp_bootloader_cfg() {
+  local p_dev="$1"
+  local map_file="${2:-/tmp/ocs_uuid_map.txt}"
+  [ -f "$map_file" ] || return 0
+  local mnt_tmp="$(mktemp -d /tmp/esp_mnt.XXXXXX)"
+  if mount "$p_dev" "$mnt_tmp" >/dev/null 2>&1; then
+    while read old_u new_u mdev; do
+      [ -n "$old_u" -a -n "$new_u" -a "$old_u" != "$new_u" ] || continue
+      for cfg in $(find "$mnt_tmp" -type f \( -iname "*.cfg" -o -iname "*.conf" -o -iname "*.csv" \) 2>/dev/null); do
+        if grep -qi "$old_u" "$cfg" 2>/dev/null; then
+          echo "  -> Updating UUID in $p_dev:$(echo "$cfg" | sed -e "s|^$mnt_tmp||")"
+          perl -pi -e "s|$old_u|$new_u|gi" "$cfg"
+        fi
+      done
+    done < "$map_file"
+    unmount_wait_and_try "$mnt_tmp" >/dev/null 2>&1 || umount "$mnt_tmp" 2>/dev/null || true
+  fi
+  [ -d "$mnt_tmp" ] && rmdir "$mnt_tmp" 2>/dev/null || true
+} # end of update_esp_bootloader_cfg
+
 # check available partitions
 rm_udev_persistent_record() {
   local selected_dev="$*"  # selected_dev is like "sda1 sda2"
@@ -122,8 +142,16 @@ rm_udev_persistent_record() {
     target_p="/dev/$ipartition"
     fs="$(LC_ALL=C ocs-get-dev-info $target_p filesystem)"
     case "$fs" in
-      # Skip swap, FAT, NTFS, HFS+ partition...
-      fat*|vfat*|FAT*|VFAT*|ntfs|hfs|hfs+|hfsplus|ufs|vmfs|swap|"")
+      fat*|vfat*|FAT*|VFAT*)
+        if [ "$update_all_uuid" = "yes" -a -f "/tmp/ocs_uuid_map.txt" ]; then
+          echo "Checking EFI/FAT partition $target_p for bootloader config UUIDs..."
+          update_esp_bootloader_cfg "$target_p" "/tmp/ocs_uuid_map.txt"
+        else
+          echo "Skip $target_p ($fs)."
+        fi
+        ;;
+      # Skip swap, NTFS, HFS+ partition...
+      ntfs|hfs|hfs+|hfsplus|ufs|vmfs|swap|"")
         [ -z "$fs" ] && fs="No file system. Extended partition?"
 	echo "Skip $target_p ($fs)."
 	;;

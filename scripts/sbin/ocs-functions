@@ -12590,6 +12590,7 @@ task_restoreparts() {
   # Regenerate filesystem UUIDs on destination partitions if requested
   if [ "$update_fs_uuid" = "yes" -o "$update_all_uuid" = "yes" ]; then
     regenerate_target_filesystems_uuid "$active_target_parts $target_logv"
+    update_target_esp_and_bootloader_uuid "$active_target_parts $target_logv"
     echo $msg_delimiter_star_line | tee --append ${OCS_LOGFILE}
   fi
 
@@ -21682,4 +21683,42 @@ regenerate_target_filesystems_uuid() {
     fi
   done
 } # end of regenerate_target_filesystems_uuid
+#
+update_target_esp_and_bootloader_uuid() {
+  # Function to update UUID references in destination EFI System Partition(s) and bootloader configs.
+  # Operates strictly on destination block devices, guaranteeing source devices are untouched.
+  local target_parts_="$1"
+  local map_file="${2:-/tmp/ocs_uuid_map.txt}"
+  [ -f "$map_file" ] || return 0
+
+  echo "Updating UUID references in destination EFI System Partition(s) and bootloader configs..." | tee --append $OCS_LOGFILE
+
+  local part_item p_dev p_fs
+  for part_item in $target_parts_; do
+    p_dev="/dev/${part_item#/dev/}"
+    [ -b "$p_dev" -o -e "$p_dev" -o "$OCS_TEST_MODE" = "yes" ] || continue
+
+    p_fs="$(LC_ALL=C blkid -s TYPE -o value "$p_dev" 2>/dev/null || true)"
+    case "$p_fs" in
+      fat*|vfat*|FAT*|VFAT*)
+        local mnt_tmp="$(mktemp -d /tmp/ocs_esp_mnt.XXXXXX)"
+        if mount "$p_dev" "$mnt_tmp" 2>/dev/null || [ "$OCS_TEST_MODE" = "yes" ]; then
+          if [ -d "$mnt_tmp/EFI" -o -d "$mnt_tmp/efi" -o -d "$mnt_tmp/loader" -o "$OCS_TEST_MODE" = "yes" ]; then
+            while read old_u new_u mdev; do
+              [ -n "$old_u" -a -n "$new_u" -a "$old_u" != "$new_u" ] || continue
+              for cfg in $(find "$mnt_tmp" -type f \( -iname "*.cfg" -o -iname "*.conf" -o -iname "*.csv" \) 2>/dev/null); do
+                if grep -qi "$old_u" "$cfg" 2>/dev/null; then
+                  echo "  -> Updating UUID in $p_dev:$(echo "$cfg" | sed -e "s|^$mnt_tmp||")" | tee --append $OCS_LOGFILE
+                  perl -pi -e "s|$old_u|$new_u|gi" "$cfg"
+                fi
+              done
+            done < "$map_file"
+          fi
+          umount "$mnt_tmp" 2>/dev/null || true
+        fi
+        rm -rf "$mnt_tmp" 2>/dev/null || true
+        ;;
+    esac
+  done
+} # end of update_target_esp_and_bootloader_uuid
 
