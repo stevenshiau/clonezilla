@@ -5863,10 +5863,10 @@ get_input_dev_name() {
     # (1) Strip the unnecessary quotation mark "
     # (2) The device when using Clonezilla alias name can be like: ocs-nd01[nvme0n2]
     # Return the kernel device name
-    echo $target_dev | sed -r -e "s/\"//g" -e "s/ocs-[smn]d[0-9]+[p]?[0-9]*\[//g" -e "s/\]//g" > $ANS_TMP
+    echo $target_dev | sed -r -e "s/\"//g" -e "s/[^ ]*\[([^]]*)\]/\1/g" > $ANS_TMP
     if [ "$use_ocs_alias_blkdev" = "yes" ]; then
       # Return the Clonezilla alias device name
-      echo $target_dev | sed -r -e "s/\"//g" -e "s/\[.*\]//g" > ${ANS_TMP}.ocs-ad
+      echo $target_dev | sed -r -e "s/\"//g" -e "s/\[[^]]*\]//g" > ${ANS_TMP}.ocs-ad
     fi
 } # end of get_input_dev_name
 #
@@ -10027,11 +10027,13 @@ get_target_parts_name_from_local_machine() {
 } # end of get_target_parts_name_from_local_machine
 #
 get_target_device_name_from_local_machine() {
-  # tgt_devs is a global variable
+  # tgt_devs and tgt_devs_ad are global variables
   local input_dev_prompt="$1"
   local input_selection_opt="$2"
   local ANS_TMP
   local ASK_DEV_NAME=1
+  tgt_devs=
+  tgt_devs_ad=
   ANS_TMP=`mktemp /tmp/ocs_ans.XXXXXX`
   trap "[ -f "$ANS_TMP" ] && rm -f $ANS_TMP" HUP INT QUIT TERM EXIT
   [ -z "$input_selection_opt" ] && input_selection_opt="default"
@@ -10040,9 +10042,13 @@ get_target_device_name_from_local_machine() {
     # we have to remove " (comes with checklist in dialog) so that for loop
     # will work (Specially for FC3/4...)
     tgt_devs="$(cat $ANS_TMP | tr -d \")"
+    if [ -e "${ANS_TMP}.ocs-ad" ]; then
+      tgt_devs_ad="$(cat ${ANS_TMP}.ocs-ad | tr -d \")"
+    fi
     [ -n "$tgt_devs" ] && ASK_DEV_NAME=0
   done
   [ -e "$ANS_TMP" ] && rm -f $ANS_TMP
+  [ -e "${ANS_TMP}.ocs-ad" ] && rm -f ${ANS_TMP}.ocs-ad
 } # end of get_target_device_name_from_local_machine
 #
 get_target_dir_name_when_restoring_disk() {
