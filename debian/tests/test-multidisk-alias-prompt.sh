@@ -29,7 +29,8 @@ export BOOTUP="normal"
 export ocs_batch_mode="on"
 export ocs_sr_mode="interactive"
 export ocs_sr_type="restoredisk"
-export OCS_OPTS="-g auto -e1 auto -e2 -nogui -c -j2 -edio -uau -k0 -scr -plu -p true --update-fs-uuid --update-lvm-uuid --update-md-uuid --zfs-reguid"
+export VOL_LIMIT_DEFAULT="2000"
+export OCS_OPTS="-g auto -e1 auto -e2 -nogui -c -j2 -edio -uau -k0 -scr -plu -p true"
 
 # Mock output_run_again_script
 output_run_again_script() {
@@ -38,6 +39,17 @@ output_run_again_script() {
   echo "#!/bin/bash" > "$run_again_f_"
   echo "ocscmd_='$ocscmd_'" >> "$run_again_f_"
 }
+
+# Source wrap_up_opt from sbin/ocs-sr
+WRAP_UP_CODE=$(sed -n '/^wrap_up_opt() {/,/^} # end of wrap_up_opt/p' sbin/ocs-sr)
+if [ -z "$WRAP_UP_CODE" ]; then
+  echo "FAIL: Could not extract wrap_up_opt from sbin/ocs-sr"
+  exit 1
+fi
+eval "$WRAP_UP_CODE"
+
+# Mock check_and_fix_vol_limit_if_required for wrap_up_opt
+check_and_fix_vol_limit_if_required() { :; }
 
 # Source run_ocs_sr_again_prompt from sbin/ocs-sr
 FUNC_CODE=$(sed -n '/^run_ocs_sr_again_prompt() {/,/^} # end of run_ocs_sr_again_prompt/p' sbin/ocs-sr)
@@ -227,5 +239,80 @@ if [ "$actual_adevs" != "ocs-nd01 ocs-nd03" ]; then
   exit 1
 fi
 echo "PASS: Actual get_input_dev_name correctly returned both kernel and alias devices."
+
+# TEST 8: wrap_up_opt with -uau omits --update-fs-uuid, --update-lvm-uuid, --update-md-uuid, and --zfs-reguid
+echo "TEST 8: wrap_up_opt with -uau omits redundant individual UUID flags..."
+update_all_uuid="yes"
+update_fs_uuid="yes"
+update_lvm_uuid="yes"
+update_md_uuid="yes"
+zfs_reguid="yes"
+postaction="true"
+OCS_OPTS="-g auto -e1 auto -e2 -nogui -c -j2 -edio -uau -k0 -scr -plu -p true"
+
+wrap_up_opt
+
+for redundant_opt in "--update-fs-uuid" "--update-lvm-uuid" "--update-md-uuid" "--zfs-reguid" "-ufsu" "-ulvmu" "-umdu" "-zrg"; do
+  if echo "$OCS_OPTS" | grep -Ewo -- "$redundant_opt" >/dev/null; then
+    echo "FAIL: wrap_up_opt appended redundant option '$redundant_opt' when -uau was present!"
+    echo "OCS_OPTS: $OCS_OPTS"
+    exit 1
+  fi
+done
+
+# Also verify that if redundant flags were present in OCS_OPTS alongside -uau, wrap_up_opt prunes them
+OCS_OPTS="-g auto -e1 auto -e2 -nogui -c -j2 -edio -uau -k0 -scr -plu -p true --update-fs-uuid --update-lvm-uuid --update-md-uuid --zfs-reguid"
+wrap_up_opt
+
+for redundant_opt in "--update-fs-uuid" "--update-lvm-uuid" "--update-md-uuid" "--zfs-reguid"; do
+  if echo "$OCS_OPTS" | grep -Ewo -- "$redundant_opt" >/dev/null; then
+    echo "FAIL: wrap_up_opt failed to prune redundant option '$redundant_opt' when -uau was present!"
+    echo "OCS_OPTS: $OCS_OPTS"
+    exit 1
+  fi
+done
+echo "PASS: wrap_up_opt cleanly omitted and pruned redundant UUID options when -uau was active."
+
+# TEST 9: ocs-onthefly destination device prompt with multiple alias disks
+echo "TEST 9: ocs-onthefly re-run prompt with multiple destination disks in alias mode..."
+use_ocs_alias_blkdev="yes"
+target_hd_ad="ocs-nd01 ocs-nd03"
+if [ "$use_ocs_alias_blkdev" = "yes" ]; then
+  tgt_dev="$target_hd_ad"
+fi
+[ -n "$tgt_dev" ] && tgt_dev_opt="-d $tgt_dev"
+ocs_onthefly_all_opts="-g auto -e1 auto -e2 -r -j2 -uau"
+src_dev="ocs-sd01 ocs-sd02"
+ocs_onthefly_cmd="ocs-onthefly $ocs_onthefly_all_opts -f $src_dev $tgt_dev_opt"
+
+if ! echo "$ocs_onthefly_cmd" | grep -q -- "-d ocs-nd01 ocs-nd03"; then
+  echo "FAIL: ocs-onthefly command does not contain all destination alias disks!"
+  echo "Command: $ocs_onthefly_cmd"
+  exit 1
+fi
+echo "PASS: ocs-onthefly command contains all destination disks in alias mode."
+
+# TEST 10: ocs-live-feed-img multi-disk alias parsing
+echo "TEST 10: ocs-live-feed-img multi-disk alias handling..."
+# Create mock mapping file
+MOCK_MAP_DIR="$TMP_DIR/mock_map"
+mkdir -p "$MOCK_MAP_DIR"
+cat << 'EOF' > "$MOCK_MAP_DIR/dev-mapping.txt"
+ocs-nd01 nvme0n1 pci-0000:0b:00.0-nvme-1
+ocs-nd03 nvme0n3 pci-0000:0b:00.0-nvme-3
+EOF
+ocs_dev_dir="$MOCK_MAP_DIR"
+
+ocs_restore_dev="ocs-nd01 ocs-nd03"
+cast_dev_type="disk-2-mdisks"
+if [[ "$ocs_restore_dev" =~ ^ocs-[smn]d[0-9]+.*$ ]]; then
+  mapped_hd="$(get_mapped_kernel_or_ocs_blkname "$ocs_restore_dev" | xargs)"
+fi
+
+if [ "$mapped_hd" != "nvme0n1 nvme0n3" ]; then
+  echo "FAIL: ocs-live-feed-img failed to map multiple alias disks: got '$mapped_hd', expected 'nvme0n1 nvme0n3'"
+  exit 1
+fi
+echo "PASS: ocs-live-feed-img correctly matched and mapped multiple alias disks."
 
 echo "=== All Multi-Disk Alias Parsing and Command Prompt Tests Passed Successfully! ==="

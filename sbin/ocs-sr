@@ -993,20 +993,30 @@ wrap_up_opt() {
   then
        OCS_OPTS="$OCS_OPTS -p $postaction"
   fi
-  if [ "$update_all_uuid" = "yes" -a -z "$(echo $OCS_OPTS | grep -Ewo -- "--update-all-uuid|-uau")" ]; then
-       OCS_OPTS="$OCS_OPTS --update-all-uuid"
-  fi
-  if [ "$update_fs_uuid" = "yes" -a -z "$(echo $OCS_OPTS | grep -Ewo -- "--update-fs-uuid|-ufsu")" ]; then
-       OCS_OPTS="$OCS_OPTS --update-fs-uuid"
-  fi
-  if [ "$update_lvm_uuid" = "yes" -a -z "$(echo $OCS_OPTS | grep -Ewo -- "--update-lvm-uuid|-ulvmu")" ]; then
-       OCS_OPTS="$OCS_OPTS --update-lvm-uuid"
-  fi
-  if [ "$update_md_uuid" = "yes" -a -z "$(echo $OCS_OPTS | grep -Ewo -- "--update-md-uuid|-umu|-umdu")" ]; then
-       OCS_OPTS="$OCS_OPTS --update-md-uuid"
-  fi
-  if [ "$zfs_reguid" = "yes" -a -z "$(echo $OCS_OPTS | grep -Ewo -- "--zfs-reguid|-zrg")" ]; then
-       OCS_OPTS="$OCS_OPTS --zfs-reguid"
+  if [ "$update_all_uuid" = "yes" ]; then
+    if [ -z "$(echo $OCS_OPTS | grep -Ewo -- "--update-all-uuid|-uau")" ]; then
+      OCS_OPTS="$OCS_OPTS --update-all-uuid"
+    fi
+    # -uau/--update-all-uuid already implies updating filesystem, LVM, MDRAID, and ZFS UUIDs.
+    # Prune redundant individual flags from OCS_OPTS if present.
+    OCS_OPTS="$(echo " $OCS_OPTS " | sed -r -e 's/[[:space:]]+(-ufsu|--update-fs-uuid)[[:space:]]+/ /g' \
+                                           -e 's/[[:space:]]+(-ulvmu|--update-lvm-uuid)[[:space:]]+/ /g' \
+                                           -e 's/[[:space:]]+(-umdu|-umu|--update-md-uuid)[[:space:]]+/ /g' \
+                                           -e 's/[[:space:]]+(-zrg|--zfs-reguid)[[:space:]]+/ /g' \
+                                           -e 's/^[[:space:]]+//' -e 's/[[:space:]]+$//')"
+  else
+    if [ "$update_fs_uuid" = "yes" -a -z "$(echo $OCS_OPTS | grep -Ewo -- "--update-fs-uuid|-ufsu")" ]; then
+         OCS_OPTS="$OCS_OPTS --update-fs-uuid"
+    fi
+    if [ "$update_lvm_uuid" = "yes" -a -z "$(echo $OCS_OPTS | grep -Ewo -- "--update-lvm-uuid|-ulvmu")" ]; then
+         OCS_OPTS="$OCS_OPTS --update-lvm-uuid"
+    fi
+    if [ "$update_md_uuid" = "yes" -a -z "$(echo $OCS_OPTS | grep -Ewo -- "--update-md-uuid|-umu|-umdu")" ]; then
+         OCS_OPTS="$OCS_OPTS --update-md-uuid"
+    fi
+    if [ "$zfs_reguid" = "yes" -a -z "$(echo $OCS_OPTS | grep -Ewo -- "--zfs-reguid|-zrg")" ]; then
+         OCS_OPTS="$OCS_OPTS --zfs-reguid"
+    fi
   fi
   if [ "$verbose" = "on" ]; then
     PARTCLONE_SAVE_OPT="$PARTCLONE_SAVE_OPT -d"
