@@ -110,7 +110,7 @@ update_esp_bootloader_cfg() {
   if mount "$p_dev" "$mnt_tmp" >/dev/null 2>&1; then
     while read old_u new_u mdev; do
       [ -n "$old_u" -a -n "$new_u" -a "$old_u" != "$new_u" ] || continue
-      for cfg in $(find "$mnt_tmp" -type f \( -iname "*.cfg" -o -iname "*.conf" -o -iname "*.csv" \) 2>/dev/null); do
+      for cfg in $(find "$mnt_tmp" -type f \( -iname "*.cfg" -o -iname "*.conf" -o -iname "*.csv" -o -iname "*grubenv*" \) 2>/dev/null); do
         if grep -qi "$old_u" "$cfg" 2>/dev/null; then
           echo "  -> Updating UUID in $p_dev:$(echo "$cfg" | sed -e "s|^$mnt_tmp||")"
           perl -pi -e "s|$old_u|$new_u|gi" "$cfg"
@@ -313,26 +313,43 @@ rm_udev_persistent_record() {
           echo "Updating /etc/fstab and bootloader entries in $target_sys_root with new UUIDs..."
           while read old_u new_u mdev; do
             [ -n "$old_u" -a -n "$new_u" -a "$old_u" != "$new_u" ] || continue
-            # Update /etc/fstab
-            if [ -f "$target_sys_root/etc/fstab" ]; then
-              perl -pi -e "s|$old_u|$new_u|gi" "$target_sys_root/etc/fstab"
-            fi
-            # Update /boot/grub/grub.cfg or /boot/grub2/grub.cfg
-            for gcfg in "$target_sys_root/boot/grub/grub.cfg" "$target_sys_root/boot/grub2/grub.cfg"; do
-              if [ -f "$gcfg" ]; then
+            # Update /etc/fstab, /etc/crypttab, /etc/default/grub, /etc/kernel/cmdline, /etc/cmdline, mdadm.conf
+            for f in "$target_sys_root/etc/fstab" "$target_sys_root/etc/crypttab" "$target_sys_root/etc/default/grub" \
+                     "$target_sys_root/etc/kernel/cmdline" "$target_sys_root/etc/cmdline" \
+                     "$target_sys_root/etc/mdadm.conf" "$target_sys_root/etc/mdadm/mdadm.conf" \
+                     "$target_sys_root/etc/cmdline.d/"*.conf; do
+              if [ -f "$f" ] && grep -qi "$old_u" "$f" 2>/dev/null; then
+                perl -pi -e "s|$old_u|$new_u|gi" "$f"
+              fi
+            done
+            # Update GRUB configs and environment files (on root or separate boot partition)
+            for gcfg in "$target_sys_root/boot/grub/grub.cfg" "$target_sys_root/boot/grub2/grub.cfg" \
+                        "$target_sys_root/grub/grub.cfg" "$target_sys_root/grub2/grub.cfg" \
+                        "$target_sys_root/boot/grub/grubenv" "$target_sys_root/boot/grub2/grubenv" \
+                        "$target_sys_root/grub/grubenv" "$target_sys_root/grub2/grubenv"; do
+              if [ -f "$gcfg" ] && grep -qi "$old_u" "$gcfg" 2>/dev/null; then
                 perl -pi -e "s|$old_u|$new_u|gi" "$gcfg"
               fi
             done
-            # Update BLS loader entries
-            for bls in "$target_sys_root/boot/loader/entries/"*.conf; do
-              if [ -f "$bls" ]; then
+            # Update BLS loader entries (on root or separate boot partition)
+            for bls in "$target_sys_root/boot/loader/entries/"*.conf "$target_sys_root/loader/entries/"*.conf \
+                       "$target_sys_root/boot/loader/loader.conf" "$target_sys_root/loader/loader.conf"; do
+              if [ -f "$bls" ] && grep -qi "$old_u" "$bls" 2>/dev/null; then
                 perl -pi -e "s|$old_u|$new_u|gi" "$bls"
               fi
             done
-            # Update /etc/default/grub (resume=UUID=...)
-            if [ -f "$target_sys_root/etc/default/grub" ]; then
-              perl -pi -e "s|$old_u|$new_u|gi" "$target_sys_root/etc/default/grub"
-            fi
+            # Also search any bootloader config in loader/ or grub/ or grub2/ subdirectories via find
+            for bdir in "$target_sys_root/loader" "$target_sys_root/boot/loader" \
+                        "$target_sys_root/grub2" "$target_sys_root/boot/grub2" \
+                        "$target_sys_root/grub" "$target_sys_root/boot/grub"; do
+              if [ -d "$bdir" ]; then
+                for bfile in $(find "$bdir" -type f \( -iname "*.cfg" -o -iname "*.conf" -o -iname "*grubenv*" \) 2>/dev/null); do
+                  if grep -qi "$old_u" "$bfile" 2>/dev/null; then
+                    perl -pi -e "s|$old_u|$new_u|gi" "$bfile"
+                  fi
+                done
+              fi
+            done
           done < "/tmp/ocs_uuid_map.txt"
         fi
         [ "$mrc" -eq 0 ] && unmount_wait_and_try $target_p

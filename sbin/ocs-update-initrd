@@ -147,6 +147,24 @@ do_run_update_initrd_from_restored_os() {
      diff_grub_pt_flag="yes"
   fi
 
+  # Update UUID references in bootloader entries, fstab, and configs if mapping exists
+  if [ -f "/tmp/ocs_uuid_map.txt" ]; then
+    while read old_u new_u mdev; do
+      [ -n "$old_u" -a -n "$new_u" -a "$old_u" != "$new_u" ] || continue
+      for uf in "$target_root/etc/fstab" "$target_root/etc/crypttab" "$target_root/etc/default/grub" \
+                "$target_root/etc/kernel/cmdline" "$target_root/etc/cmdline" \
+                "$target_root/etc/mdadm.conf" "$target_root/etc/mdadm/mdadm.conf" \
+                "$target_root/etc/cmdline.d/"*.conf \
+                "$target_root/boot/grub2/grub.cfg" "$target_root/boot/grub/grub.cfg" \
+                "$target_root/boot/grub2/grubenv" "$target_root/boot/grub/grubenv" \
+                "$target_root/boot/loader/entries/"*.conf "$target_root/boot/loader/loader.conf"; do
+        if [ -f "$uf" ] && grep -qi "$old_u" "$uf" 2>/dev/null; then
+          perl -pi -e "s|$old_u|$new_u|gi" "$uf"
+        fi
+      done
+    done < "/tmp/ocs_uuid_map.txt"
+  fi
+
   # TODO: for each kernel version, update
   # Now only for the latest kernel version
   # Initramfs file name examples:

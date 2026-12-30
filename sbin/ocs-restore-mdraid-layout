@@ -543,6 +543,15 @@ for ENV_FILE in "$IMG_DIR"/md*-config.env; do
             sleep 1
         fi
 
+        # Record updated array UUID in mapping file if update_md_uuid was requested
+        if [ "$update_md_uuid" = "yes" ]; then
+            local new_md_uuid=""
+            new_md_uuid="$(LC_ALL=C mdadm --detail "$MD_DEV_PATH" 2>/dev/null | awk '/UUID :/{print $3}')"
+            if [ -n "${MD_UUID:-}" -a -n "$new_md_uuid" -a "$MD_UUID" != "$new_md_uuid" ]; then
+                echo "$MD_UUID $new_md_uuid $MD_DEV_PATH" >> "/tmp/ocs_uuid_map.txt"
+            fi
+        fi
+
         # Record the source->target member mapping so that task_restoreparts
         # can later make the superblocks of separately cloned members of this
         # array mutually consistent (ctime/events/dev_roles) before the final

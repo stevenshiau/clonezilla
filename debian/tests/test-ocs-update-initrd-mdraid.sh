@@ -77,6 +77,7 @@ run_test_scenario() {
 
   echo "--- Test Scenario: $test_name ---"
   rm -f /tmp/mock_dracut_execution.log /tmp/mock_ocs_update_initrd.log
+  echo "03e80ef1-2f06-41f7-8dce-97aad687f4d4 16b297f2-bd3b-4970-a753-0ad3f4a92283 /dev/md127" > /tmp/ocs_uuid_map.txt
 
   cat <<RUNNER_EOF > "$TEST_DIR/run_test.sh"
 #!/bin/bash
@@ -224,6 +225,13 @@ RUNNER_EOF
     return 1
   fi
 
+  if ! grep -q "root=UUID=16b297f2-bd3b-4970-a753-0ad3f4a92283" "$MOCK_NVME0N2P2/loader/entries/test.conf" 2>/dev/null; then
+    echo "FAIL: Expected 'root=UUID=16b297f2-bd3b-4970-a753-0ad3f4a92283' in $MOCK_NVME0N2P2/loader/entries/test.conf!"
+    cat "$MOCK_NVME0N2P2/loader/entries/test.conf" 2>/dev/null || true
+    return 1
+  fi
+
+  rm -f /tmp/ocs_uuid_map.txt
   echo "PASS: $test_name (dracut called with -N on MDRAID root and boot params updated)"
   return 0
 }

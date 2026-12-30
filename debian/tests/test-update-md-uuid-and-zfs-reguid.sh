@@ -441,44 +441,85 @@ echo "PASS: regenerate_target_filesystems_uuid executed tools on destination and
 # -------------------------------------------------------------
 echo "--- Test 7: ocs-tux-postprocess /etc/fstab and bootloader updating ---"
 MOCK_ROOT="$TMP_DIR/mock_root"
-mkdir -p "$MOCK_ROOT/etc" "$MOCK_ROOT/boot/grub" "$MOCK_ROOT/boot/loader/entries"
+MOCK_BOOT="$TMP_DIR/mock_boot"
+mkdir -p "$MOCK_ROOT/etc/cmdline.d" "$MOCK_ROOT/etc/default"
+mkdir -p "$MOCK_BOOT/grub2" "$MOCK_BOOT/loader/entries"
 
 cat << "EOF" > "$MOCK_ROOT/etc/fstab"
 UUID=11111111-1111-1111-1111-111111111111 / ext4 defaults 0 1
 UUID=33333333-3333-3333-3333-333333333333 /home xfs defaults 0 2
 EOF
 
-cat << "EOF" > "$MOCK_ROOT/boot/grub/grub.cfg"
+cat << "EOF" > "$MOCK_ROOT/etc/default/grub"
+GRUB_CMDLINE_LINUX="resume=UUID=33333333-3333-3333-3333-333333333333 rhgb quiet"
+EOF
+
+cat << "EOF" > "$MOCK_ROOT/etc/mdadm.conf"
+ARRAY /dev/md/root UUID=11111111-1111-1111-1111-111111111111
+EOF
+
+cat << "EOF" > "$MOCK_BOOT/grub2/grub.cfg"
 linux /vmlinuz root=UUID=11111111-1111-1111-1111-111111111111 ro quiet
 search --no-floppy --fs-uuid --set=root 11111111-1111-1111-1111-111111111111
 EOF
 
-cat << "EOF" > "$MOCK_ROOT/boot/loader/entries/test.conf"
+cat << "EOF" > "$MOCK_BOOT/grub2/grubenv"
+# GRUB Environment Block
+kernelopts=root=UUID=11111111-1111-1111-1111-111111111111 ro
+################################################################################
+EOF
+
+cat << "EOF" > "$MOCK_BOOT/loader/entries/test.conf"
 options root=UUID=11111111-1111-1111-1111-111111111111 ro
 EOF
 
-# Simulate the postprocess replacement logic
+# Simulate the postprocess replacement logic for both separate boot and root
 bash -c '
-  target_sys_root="'"$MOCK_ROOT"'"
-  update_all_uuid="yes"
-  if [ "$update_all_uuid" = "yes" -a -f "/tmp/ocs_uuid_map.txt" ]; then
-    while read old_u new_u mdev; do
-      [ -n "$old_u" -a -n "$new_u" -a "$old_u" != "$new_u" ] || continue
-      if [ -f "$target_sys_root/etc/fstab" ]; then
-        perl -pi -e "s|$old_u|$new_u|gi" "$target_sys_root/etc/fstab"
-      fi
-      for gcfg in "$target_sys_root/boot/grub/grub.cfg" "$target_sys_root/boot/grub2/grub.cfg"; do
-        if [ -f "$gcfg" ]; then
-          perl -pi -e "s|$old_u|$new_u|gi" "$gcfg"
-        fi
-      done
-      for bls in "$target_sys_root/boot/loader/entries/"*.conf; do
-        if [ -f "$bls" ]; then
-          perl -pi -e "s|$old_u|$new_u|gi" "$bls"
-        fi
-      done
-    done < "/tmp/ocs_uuid_map.txt"
-  fi
+  for target_sys_root in "'"$MOCK_BOOT"'" "'"$MOCK_ROOT"'"; do
+    update_all_uuid="yes"
+    if [ "$update_all_uuid" = "yes" -a -f "/tmp/ocs_uuid_map.txt" ]; then
+      while read old_u new_u mdev; do
+        [ -n "$old_u" -a -n "$new_u" -a "$old_u" != "$new_u" ] || continue
+        # Update /etc/fstab, /etc/crypttab, /etc/default/grub, /etc/kernel/cmdline, /etc/cmdline, mdadm.conf
+        for f in "$target_sys_root/etc/fstab" "$target_sys_root/etc/crypttab" "$target_sys_root/etc/default/grub" \
+                 "$target_sys_root/etc/kernel/cmdline" "$target_sys_root/etc/cmdline" \
+                 "$target_sys_root/etc/mdadm.conf" "$target_sys_root/etc/mdadm/mdadm.conf" \
+                 "$target_sys_root/etc/cmdline.d/"*.conf; do
+          if [ -f "$f" ] && grep -qi "$old_u" "$f" 2>/dev/null; then
+            perl -pi -e "s|$old_u|$new_u|gi" "$f"
+          fi
+        done
+        # Update GRUB configs and environment files (on root or separate boot partition)
+        for gcfg in "$target_sys_root/boot/grub/grub.cfg" "$target_sys_root/boot/grub2/grub.cfg" \
+                    "$target_sys_root/grub/grub.cfg" "$target_sys_root/grub2/grub.cfg" \
+                    "$target_sys_root/boot/grub/grubenv" "$target_sys_root/boot/grub2/grubenv" \
+                    "$target_sys_root/grub/grubenv" "$target_sys_root/grub2/grubenv"; do
+          if [ -f "$gcfg" ] && grep -qi "$old_u" "$gcfg" 2>/dev/null; then
+            perl -pi -e "s|$old_u|$new_u|gi" "$gcfg"
+          fi
+        done
+        # Update BLS loader entries (on root or separate boot partition)
+        for bls in "$target_sys_root/boot/loader/entries/"*.conf "$target_sys_root/loader/entries/"*.conf \
+                   "$target_sys_root/boot/loader/loader.conf" "$target_sys_root/loader/loader.conf"; do
+          if [ -f "$bls" ] && grep -qi "$old_u" "$bls" 2>/dev/null; then
+            perl -pi -e "s|$old_u|$new_u|gi" "$bls"
+          fi
+        done
+        # Also search any bootloader config in loader/ or grub/ or grub2/ subdirectories via find
+        for bdir in "$target_sys_root/loader" "$target_sys_root/boot/loader" \
+                    "$target_sys_root/grub2" "$target_sys_root/boot/grub2" \
+                    "$target_sys_root/grub" "$target_sys_root/boot/grub"; do
+          if [ -d "$bdir" ]; then
+            for bfile in $(find "$bdir" -type f \( -iname "*.cfg" -o -iname "*.conf" -o -iname "*grubenv*" \) 2>/dev/null); do
+              if grep -qi "$old_u" "$bfile" 2>/dev/null; then
+                perl -pi -e "s|$old_u|$new_u|gi" "$bfile"
+              fi
+            done
+          fi
+        done
+      done < "/tmp/ocs_uuid_map.txt"
+    fi
+  done
 '
 
 if ! grep -q "22222222-2222-2222-2222-222222222222 / ext4" "$MOCK_ROOT/etc/fstab"; then
@@ -491,17 +532,32 @@ if ! grep -q "44444444-4444-4444-4444-444444444444 /home xfs" "$MOCK_ROOT/etc/fs
   cat "$MOCK_ROOT/etc/fstab"
   exit 1
 fi
-if ! grep -q "root=UUID=22222222-2222-2222-2222-222222222222" "$MOCK_ROOT/boot/grub/grub.cfg"; then
-  echo "FAIL: grub.cfg root UUID was not updated!"
-  cat "$MOCK_ROOT/boot/grub/grub.cfg"
+if ! grep -q "resume=UUID=44444444-4444-4444-4444-444444444444" "$MOCK_ROOT/etc/default/grub"; then
+  echo "FAIL: /etc/default/grub UUID was not updated!"
+  cat "$MOCK_ROOT/etc/default/grub"
   exit 1
 fi
-if ! grep -q "root=UUID=22222222-2222-2222-2222-222222222222" "$MOCK_ROOT/boot/loader/entries/test.conf"; then
-  echo "FAIL: BLS entry root UUID was not updated!"
-  cat "$MOCK_ROOT/boot/loader/entries/test.conf"
+if ! grep -q "UUID=22222222-2222-2222-2222-222222222222" "$MOCK_ROOT/etc/mdadm.conf"; then
+  echo "FAIL: /etc/mdadm.conf UUID was not updated!"
+  cat "$MOCK_ROOT/etc/mdadm.conf"
   exit 1
 fi
-echo "PASS: /etc/fstab, grub.cfg, and BLS entries successfully updated with new UUIDs."
+if ! grep -q "root=UUID=22222222-2222-2222-2222-222222222222" "$MOCK_BOOT/grub2/grub.cfg"; then
+  echo "FAIL: separate /boot grub2/grub.cfg root UUID was not updated!"
+  cat "$MOCK_BOOT/grub2/grub.cfg"
+  exit 1
+fi
+if ! grep -q "root=UUID=22222222-2222-2222-2222-222222222222" "$MOCK_BOOT/grub2/grubenv"; then
+  echo "FAIL: separate /boot grub2/grubenv root UUID was not updated!"
+  cat "$MOCK_BOOT/grub2/grubenv"
+  exit 1
+fi
+if ! grep -q "root=UUID=22222222-2222-2222-2222-222222222222" "$MOCK_BOOT/loader/entries/test.conf"; then
+  echo "FAIL: separate /boot BLS entry root UUID was not updated!"
+  cat "$MOCK_BOOT/loader/entries/test.conf"
+  exit 1
+fi
+echo "PASS: /etc/fstab, /etc/default/grub, /etc/mdadm.conf, grub.cfg, grubenv, and BLS entries on separate /boot updated with new UUIDs."
 
 rm -f "/tmp/ocs_uuid_map.txt"
 
@@ -566,20 +622,29 @@ fi
 echo "PASS: update_target_lvm_uuid operated strictly on destination PVs without touching source."
 
 # -------------------------------------------------------------
-# TEST 9: update_target_esp_and_bootloader_uuid updates ESP grub.cfg
+# TEST 9: update_target_esp_and_bootloader_uuid updates ESP and separate /boot
 # -------------------------------------------------------------
-echo "--- Test 9: update_target_esp_and_bootloader_uuid updates EFI/debian/grub.cfg ---"
+echo "--- Test 9: update_target_esp_and_bootloader_uuid updates EFI/debian/grub.cfg and separate /boot ---"
 MOCK_ESP="$TMP_DIR/mock_esp"
-mkdir -p "$MOCK_ESP/EFI/debian"
+MOCK_BOOT_PART="$TMP_DIR/mock_boot_part"
+mkdir -p "$MOCK_ESP/EFI/debian" "$MOCK_BOOT_PART/loader/entries" "$MOCK_BOOT_PART/grub2"
 cat << "EOF" > "$MOCK_ESP/EFI/debian/grub.cfg"
 search.fs_uuid 85105985-ee76-444e-879d-caf8c9f707bd root
 set prefix=($root)'/boot/grub'
 configfile $prefix/grub.cfg
 EOF
 
+cat << "EOF" > "$MOCK_BOOT_PART/loader/entries/test.conf"
+options root=UUID=85105985-ee76-444e-879d-caf8c9f707bd ro
+EOF
+
+cat << "EOF" > "$MOCK_BOOT_PART/grub2/grub.cfg"
+linux /vmlinuz root=UUID=85105985-ee76-444e-879d-caf8c9f707bd ro
+EOF
+
 MOCK_MAP="$TMP_DIR/test9_map.txt"
 cat << "EOF" > "$MOCK_MAP"
-85105985-ee76-444e-879d-caf8c9f707bd 8887878f-a607-4d71-896e-6aa60c5d603e /dev/nvme0n6p2
+85105985-ee76-444e-879d-caf8c9f707bd 8887878f-a607-4d71-896e-6aa60c5d603e /dev/nvme0n6p3
 EOF
 
 bash -c '
@@ -591,17 +656,29 @@ bash -c '
 
   cat << "EOF" > "$MOCK_BIN/blkid"
 #!/bin/bash
-echo "vfat"
+case "$*" in
+  *nvme0n6p1*) echo "vfat" ;;
+  *nvme0n6p2*) echo "xfs" ;;
+  *) echo "ext4" ;;
+esac
 EOF
   chmod +x "$MOCK_BIN/blkid"
 
-  # Mock mount so it mounts MOCK_ESP
+  # Mock mount so it mounts MOCK_ESP or MOCK_BOOT_PART
   mount() {
-    cp -r "'"$MOCK_ESP"'"/* "$2"/ 2>/dev/null || true
+    if [[ "$1" == *nvme0n6p1 ]]; then
+      cp -r "'"$MOCK_ESP"'"/* "$2"/ 2>/dev/null || true
+    elif [[ "$1" == *nvme0n6p2 ]]; then
+      cp -r "'"$MOCK_BOOT_PART"'"/* "$2"/ 2>/dev/null || true
+    fi
     return 0
   }
   umount() {
-    cp -r "$1"/* "'"$MOCK_ESP"'"/ 2>/dev/null || true
+    if [[ -d "$1/EFI" ]]; then
+      cp -r "$1"/* "'"$MOCK_ESP"'"/ 2>/dev/null || true
+    elif [[ -d "$1/loader" ]]; then
+      cp -r "$1"/* "'"$MOCK_BOOT_PART"'"/ 2>/dev/null || true
+    fi
     return 0
   }
   export -f mount umount
@@ -609,7 +686,7 @@ EOF
   export OCS_TEST_MODE="yes"
   OCS_LOGFILE="'"$TMP_DIR"'/ocs.log"
 
-  update_target_esp_and_bootloader_uuid "nvme0n6p1" "'"$MOCK_MAP"'"
+  update_target_esp_and_bootloader_uuid "nvme0n6p1 nvme0n6p2" "'"$MOCK_MAP"'"
 '
 
 if ! grep -q "search.fs_uuid 8887878f-a607-4d71-896e-6aa60c5d603e root" "$MOCK_ESP/EFI/debian/grub.cfg"; then
@@ -617,6 +694,16 @@ if ! grep -q "search.fs_uuid 8887878f-a607-4d71-896e-6aa60c5d603e root" "$MOCK_E
   cat "$MOCK_ESP/EFI/debian/grub.cfg"
   exit 1
 fi
-echo "PASS: EFI/debian/grub.cfg on the ESP successfully updated with the new root UUID."
+if ! grep -q "root=UUID=8887878f-a607-4d71-896e-6aa60c5d603e" "$MOCK_BOOT_PART/loader/entries/test.conf"; then
+  echo "FAIL: separate /boot BLS entry was not updated with new root UUID!"
+  cat "$MOCK_BOOT_PART/loader/entries/test.conf"
+  exit 1
+fi
+if ! grep -q "root=UUID=8887878f-a607-4d71-896e-6aa60c5d603e" "$MOCK_BOOT_PART/grub2/grub.cfg"; then
+  echo "FAIL: separate /boot grub2/grub.cfg was not updated with new root UUID!"
+  cat "$MOCK_BOOT_PART/grub2/grub.cfg"
+  exit 1
+fi
+echo "PASS: EFI/debian/grub.cfg on the ESP and separate XFS /boot configs successfully updated with the new root UUID."
 
 echo "=== All MDRAID, ZFS, LVM & Filesystem UUID/GUID Update Tests Passed Successfully! ==="

@@ -21538,10 +21538,17 @@ update_target_mdraid_uuid() {
     if mdadm --assemble --update=uuid "$tmp_md" $members --run 2>/dev/null; then
       local new_uuid="$(LC_ALL=C mdadm --detail "$tmp_md" 2>/dev/null | awk '/UUID :/{print $3}')"
       echo "Destination MDRAID array updated with new UUID: ${new_uuid:-done}." | tee --append $OCS_LOGFILE
+      if [ -n "$mem_uuid" -a -n "$new_uuid" -a "$mem_uuid" != "$new_uuid" ]; then
+        echo "$mem_uuid $new_uuid $tmp_md" >> "/tmp/ocs_uuid_map.txt"
+      fi
       mdadm --stop "$tmp_md" 2>/dev/null || true
     else
       echo "Notice: Retrying destination array assemble with --update=uuid..." | tee --append $OCS_LOGFILE
       mdadm --assemble --update=uuid "$tmp_md" $members --force --run 2>/dev/null || true
+      local new_uuid="$(LC_ALL=C mdadm --detail "$tmp_md" 2>/dev/null | awk '/UUID :/{print $3}')"
+      if [ -n "$mem_uuid" -a -n "$new_uuid" -a "$mem_uuid" != "$new_uuid" ]; then
+        echo "$mem_uuid $new_uuid $tmp_md" >> "/tmp/ocs_uuid_map.txt"
+      fi
       mdadm --stop "$tmp_md" 2>/dev/null || true
     fi
   done
@@ -21722,10 +21729,35 @@ update_target_esp_and_bootloader_uuid() {
           if [ -d "$mnt_tmp/EFI" -o -d "$mnt_tmp/efi" -o -d "$mnt_tmp/loader" -o "$OCS_TEST_MODE" = "yes" ]; then
             while read old_u new_u mdev; do
               [ -n "$old_u" -a -n "$new_u" -a "$old_u" != "$new_u" ] || continue
-              for cfg in $(find "$mnt_tmp" -type f \( -iname "*.cfg" -o -iname "*.conf" -o -iname "*.csv" \) 2>/dev/null); do
+              for cfg in $(find "$mnt_tmp" -type f \( -iname "*.cfg" -o -iname "*.conf" -o -iname "*.csv" -o -iname "*grubenv*" \) 2>/dev/null); do
                 if grep -qi "$old_u" "$cfg" 2>/dev/null; then
                   echo "  -> Updating UUID in $p_dev:$(echo "$cfg" | sed -e "s|^$mnt_tmp||")" | tee --append $OCS_LOGFILE
                   perl -pi -e "s|$old_u|$new_u|gi" "$cfg"
+                fi
+              done
+            done < "$map_file"
+          fi
+          umount "$mnt_tmp" 2>/dev/null || true
+        fi
+        rm -rf "$mnt_tmp" 2>/dev/null || true
+        ;;
+      ext*|xfs*|btrfs*|f2fs*)
+        local mnt_tmp="$(mktemp -d /tmp/ocs_boot_mnt.XXXXXX)"
+        if mount "$p_dev" "$mnt_tmp" 2>/dev/null || [ "$OCS_TEST_MODE" = "yes" ]; then
+          if [ -d "$mnt_tmp/loader" -o -d "$mnt_tmp/grub" -o -d "$mnt_tmp/grub2" -o \
+               -d "$mnt_tmp/boot/loader" -o -d "$mnt_tmp/boot/grub" -o -d "$mnt_tmp/boot/grub2" -o \
+               "$OCS_TEST_MODE" = "yes" ]; then
+            while read old_u new_u mdev; do
+              [ -n "$old_u" -a -n "$new_u" -a "$old_u" != "$new_u" ] || continue
+              for bdir in "$mnt_tmp/loader" "$mnt_tmp/grub" "$mnt_tmp/grub2" \
+                          "$mnt_tmp/boot/loader" "$mnt_tmp/boot/grub" "$mnt_tmp/boot/grub2"; do
+                if [ -d "$bdir" ]; then
+                  for cfg in $(find "$bdir" -type f \( -iname "*.cfg" -o -iname "*.conf" -o -iname "*grubenv*" \) 2>/dev/null); do
+                    if grep -qi "$old_u" "$cfg" 2>/dev/null; then
+                      echo "  -> Updating UUID in $p_dev:$(echo "$cfg" | sed -e "s|^$mnt_tmp||")" | tee --append $OCS_LOGFILE
+                      perl -pi -e "s|$old_u|$new_u|gi" "$cfg"
+                    fi
+                  done
                 fi
               done
             done < "$map_file"
