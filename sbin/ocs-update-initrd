@@ -152,7 +152,7 @@ do_run_update_initrd_from_restored_os() {
     while read old_u new_u mdev; do
       [ -n "$old_u" -a -n "$new_u" -a "$old_u" != "$new_u" ] || continue
       for uf in "$target_root/etc/fstab" "$target_root/etc/crypttab" "$target_root/etc/default/grub" \
-                "$target_root/etc/kernel/cmdline" "$target_root/etc/cmdline" \
+                "$target_root/etc/kernel/cmdline" "$target_root/etc/kernel/cmdline.d/"*.conf "$target_root/etc/cmdline" \
                 "$target_root/etc/mdadm.conf" "$target_root/etc/mdadm/mdadm.conf" \
                 "$target_root/etc/cmdline.d/"*.conf \
                 "$target_root/boot/grub2/grub.cfg" "$target_root/boot/grub/grub.cfg" \
@@ -258,6 +258,9 @@ do_run_update_initrd_from_restored_os() {
   if [ -f "$target_root/etc/default/grub" ] && grep -q "resume=" "$target_root/etc/default/grub" 2>/dev/null; then
     add_noresume="yes"
   fi
+  if [ -f "$target_root/etc/kernel/cmdline" ] && grep -q "resume=" "$target_root/etc/kernel/cmdline" 2>/dev/null; then
+    add_noresume="yes"
+  fi
   if [ -f "$target_root/etc/fstab" ] && grep -qE "[[:space:]]swap[[:space:]]" "$target_root/etc/fstab" 2>/dev/null; then
     add_noresume="yes"
   fi
@@ -331,6 +334,26 @@ do_run_update_initrd_from_restored_os() {
           sed -i -E "/^[[:space:]]*GRUB_CMDLINE_LINUX=/ s/\"$/ rd.md.uuid=$muuid\"/" "$target_root/etc/default/grub"
         fi
       done
+    fi
+    if [ -f "$target_root/etc/kernel/cmdline" ]; then
+      if [ "$has_mdraid" = "yes" ] && ! grep -q "md_mod.check_new_feature=0" "$target_root/etc/kernel/cmdline"; then
+        sed -i -E 's/$/ md_mod.check_new_feature=0/' "$target_root/etc/kernel/cmdline"
+      fi
+      if [ "$add_noresume" = "yes" ] && ! grep -qE "(^|[[:space:]])noresume([[:space:]]|$)" "$target_root/etc/kernel/cmdline"; then
+        sed -i -E 's/$/ noresume/' "$target_root/etc/kernel/cmdline"
+      fi
+      if [ "$has_mdraid" = "yes" ] && ! grep -qE "(^|[[:space:]])rd\.auto=1([[:space:]]|$)" "$target_root/etc/kernel/cmdline"; then
+        sed -i -E 's/$/ rd.auto=1/' "$target_root/etc/kernel/cmdline"
+      fi
+      if [ "$has_mdraid" = "yes" ]; then
+        sed -i -E 's/(^|[[:space:]]+)rd\.md\.uuid=[^[:space:]]+//g' "$target_root/etc/kernel/cmdline"
+        for muuid in $all_md_uuids; do
+          if ! grep -q "$muuid" "$target_root/etc/kernel/cmdline"; then
+            sed -i -E "s/$/ rd.md.uuid=$muuid/" "$target_root/etc/kernel/cmdline"
+          fi
+        done
+      fi
+      sed -i -E 's/^[[:space:]]+//; s/[[:space:]]+$//' "$target_root/etc/kernel/cmdline"
     fi
     # Ensure DEVICE line in mdadm.conf does not exclude nvme or other converted partitions
     # and update ARRAY definitions with active array UUIDs

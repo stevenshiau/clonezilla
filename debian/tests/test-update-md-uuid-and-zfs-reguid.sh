@@ -442,8 +442,12 @@ echo "PASS: regenerate_target_filesystems_uuid executed tools on destination and
 echo "--- Test 7: ocs-tux-postprocess /etc/fstab and bootloader updating ---"
 MOCK_ROOT="$TMP_DIR/mock_root"
 MOCK_BOOT="$TMP_DIR/mock_boot"
-mkdir -p "$MOCK_ROOT/etc/cmdline.d" "$MOCK_ROOT/etc/default"
+mkdir -p "$MOCK_ROOT/etc/cmdline.d" "$MOCK_ROOT/etc/default" "$MOCK_ROOT/etc/kernel"
 mkdir -p "$MOCK_BOOT/grub2" "$MOCK_BOOT/loader/entries"
+
+cat << "EOF" > "$MOCK_ROOT/etc/kernel/cmdline"
+root=UUID=11111111-1111-1111-1111-111111111111 ro resume=UUID=33333333-3333-3333-3333-333333333333 rhgb quiet
+EOF
 
 cat << "EOF" > "$MOCK_ROOT/etc/fstab"
 UUID=11111111-1111-1111-1111-111111111111 / ext4 defaults 0 1
@@ -550,6 +554,16 @@ fi
 if ! grep -q "root=UUID=22222222-2222-2222-2222-222222222222" "$MOCK_BOOT/grub2/grubenv"; then
   echo "FAIL: separate /boot grub2/grubenv root UUID was not updated!"
   cat "$MOCK_BOOT/grub2/grubenv"
+  exit 1
+fi
+if ! grep -q "root=UUID=22222222-2222-2222-2222-222222222222" "$MOCK_ROOT/etc/kernel/cmdline"; then
+  echo "FAIL: /etc/kernel/cmdline root UUID was not updated!"
+  cat "$MOCK_ROOT/etc/kernel/cmdline"
+  exit 1
+fi
+if ! grep -q "resume=UUID=44444444-4444-4444-4444-444444444444" "$MOCK_ROOT/etc/kernel/cmdline"; then
+  echo "FAIL: /etc/kernel/cmdline resume UUID was not updated!"
+  cat "$MOCK_ROOT/etc/kernel/cmdline"
   exit 1
 fi
 if ! grep -q "root=UUID=22222222-2222-2222-2222-222222222222" "$MOCK_BOOT/loader/entries/test.conf"; then

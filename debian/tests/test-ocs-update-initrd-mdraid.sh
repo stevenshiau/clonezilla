@@ -43,8 +43,13 @@ EOF
   # MDRAID root filesystem in md127
   mkdir -p "$MOCK_MD127/boot"
   mkdir -p "$MOCK_MD127/etc/default"
+  mkdir -p "$MOCK_MD127/etc/kernel"
   mkdir -p "$MOCK_MD127/usr/bin"
   mkdir -p "$MOCK_MD127/bin"
+
+  cat <<'EOF' > "$MOCK_MD127/etc/kernel/cmdline"
+root=UUID=03e80ef1-2f06-41f7-8dce-97aad687f4d4 ro resume=UUID=0e516405-9835-4e07-9263-4b15053a8d41 rd.md.uuid=af310e93:c57837c2:a8b34376:5722e14b rhgb quiet
+EOF
 
   cat <<'EOF' > "$MOCK_MD127/etc/default/grub"
 GRUB_CMDLINE_LINUX="resume=UUID=0e516405-9835-4e07-9263-4b15053a8d41 rd.md.uuid=af310e93:c57837c2:a8b34376:5722e14b rhgb quiet"
@@ -222,6 +227,25 @@ RUNNER_EOF
   if ! grep -q "noresume" "$MOCK_MD127/etc/cmdline.d/99-mdraid-compat.conf" 2>/dev/null; then
     echo "FAIL: Expected 'noresume' in $MOCK_MD127/etc/cmdline.d/99-mdraid-compat.conf!"
     cat "$MOCK_MD127/etc/cmdline.d/99-mdraid-compat.conf" 2>/dev/null || true
+    return 1
+  fi
+
+  # Verify /etc/kernel/cmdline synchronization
+  if ! grep -q "noresume" "$MOCK_MD127/etc/kernel/cmdline" 2>/dev/null; then
+    echo "FAIL: Expected 'noresume' in $MOCK_MD127/etc/kernel/cmdline!"
+    cat "$MOCK_MD127/etc/kernel/cmdline" 2>/dev/null || true
+    return 1
+  fi
+
+  if ! grep -q "rd.auto=1" "$MOCK_MD127/etc/kernel/cmdline" 2>/dev/null; then
+    echo "FAIL: Expected 'rd.auto=1' in $MOCK_MD127/etc/kernel/cmdline!"
+    cat "$MOCK_MD127/etc/kernel/cmdline" 2>/dev/null || true
+    return 1
+  fi
+
+  if grep -q "rd.md.uuid=af310e93:c57837c2:a8b34376:5722e14b" "$MOCK_MD127/etc/kernel/cmdline" 2>/dev/null; then
+    echo "FAIL: Stale rd.md.uuid still present in $MOCK_MD127/etc/kernel/cmdline!"
+    cat "$MOCK_MD127/etc/kernel/cmdline" 2>/dev/null || true
     return 1
   fi
 
