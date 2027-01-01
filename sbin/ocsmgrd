@@ -116,7 +116,8 @@ sub gen_pxe_cfg {
 
   # HOST_OPTION_MODIFY: modified since we specify hosts by MAC.
   # for PXE MAC config style, like 01-00-50-56-01-01-01
-  my $PXECFG_MACFN=`echo $peermac | tr ":" "-"`;
+  # Use native Perl string replacement instead of external shell with tr
+  (my $PXECFG_MACFN = $peermac) =~ s/:/-/g;
   $PXECFG_MACFN="01-".$PXECFG_MACFN;
   my $PXECFG_MACFN_FULL=$config{tftpboot}."/pxelinux.cfg/".$PXECFG_MACFN;
   unlink ($PXECFG_MACFN_FULL) if -f $PXECFG_MACFN_FULL;
@@ -209,7 +210,39 @@ sub start_server(%) {
 	  my $peermsg="@peerdata[5..$#peerdata]";
 	  if (! $peermsg) {$peermsg="N/A"};
           &log("connection opened: ".$fh->peerhost());
-          # add code to parse if it is IP ? or other keyword to check...
+
+          # Validate client IPv4 address format (4 octets, 0-255 each)
+          my $valid_ip = 0;
+          if ($peeraddr =~ /\A(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})\z/) {
+            if ($1 <= 255 && $2 <= 255 && $3 <= 255 && $4 <= 255) {
+              $valid_ip = 1;
+            }
+          }
+
+          # Validate client MAC address format (6 hex pairs separated by colons)
+          my $valid_mac = 0;
+          if ($peermac =~ /\A[0-9A-Fa-f]{2}(?::[0-9A-Fa-f]{2}){5}\z/) {
+            $valid_mac = 1;
+          }
+
+          if (!$valid_ip || !$valid_mac) {
+            &log("Security warning: Invalid client IP ($peeraddr) or MAC ($peermac) from ".$fh->peerhost().". Ignoring report.");
+            &client_joblog("Security warning: Invalid client IP or MAC from ".$fh->peerhost().". Connection dropped.");
+            $fh->close();
+            exit(0);
+          }
+
+          # Sanitize optional EFI client parameters (allow only safe alphanumeric, underscore, dot, dash, slash)
+          if (defined $peerefioslable && $peerefioslable !~ /\A[a-zA-Z0-9_.-]*\z/) {
+            $peerefioslable = "";
+          }
+          if (defined $peerefipart && $peerefipart !~ /\A[a-zA-Z0-9_.-]*\z/) {
+            $peerefipart = "";
+          }
+          if (defined $peerefibootf && $peerefibootf !~ /\A[a-zA-Z0-9_.\/-]*\z/) {
+            $peerefibootf = "";
+          }
+
           print "Client $peeraddr ($peermac) finished restoring. Stats: $peermsg\n";
           &client_joblog("client $peeraddr ($peermac) finished restoring. Stats: $peermsg");
 	  if ( "$config{write_pxe_cfg}" eq "0" ) {

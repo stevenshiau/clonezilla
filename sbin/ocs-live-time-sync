@@ -35,7 +35,12 @@ get_timezone() {
   location_data=$(LC_ALL=C curl -s http://ip-api.com/json)
   if [ $? -eq 0 ]; then
     timezone=$(echo "$location_data" | grep -oP '"timezone":"[^"]+"' | cut -d'"' -f4)
-    echo "$timezone"
+    # Validate timezone format (standard IANA timezone name like Area/Location, or UTC)
+    if [[ "$timezone" =~ ^[A-Za-z0-9_+-]+(/[A-Za-z0-9_+-]+)*$ ]]; then
+      echo "$timezone"
+    else
+      echo "UTC"
+    fi
   else
     # Fallback to system default or UTC if API fails
     echo "UTC"
@@ -48,13 +53,15 @@ sync_via_internet() {
     echo "Internet connection detected."
     # Get timezone
     timezone=$(get_timezone)
+    # Ensure timezone has a safe, valid format
+    if ! [[ "$timezone" =~ ^[A-Za-z0-9_+-]+(/[A-Za-z0-9_+-]+)*$ ]]; then
+      timezone="UTC"
+    fi
     echo "Detected timezone: $timezone"
   
-    # Configure timezone
-    tz_set_cmd="timedatectl set-timezone \"$timezone\""
+    # Configure timezone directly without eval
     echo "Setting timezone to $timezone..."
-    echo "Running: $tz_set_cmd"
-    eval $tz_set_cmd
+    timedatectl set-timezone "$timezone"
     if [ $? -eq 0 ]; then
       echo "Timezone set successfully."
     else

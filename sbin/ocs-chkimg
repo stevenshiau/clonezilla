@@ -52,6 +52,14 @@ img_check_by_partclone() {
   file_="$(unalias ls &>/dev/null; ls "$target_d"/$img_file.*-img* 2>/dev/null | sort | head -n 1)"
   file_basename="$(basename "${file_}")"
   if [ -n "${file_}" ]; then
+    # Security check: Ensure partition image filename does not contain shell metacharacters
+    local unsafe_fn_pattern='[;&|\$`\\<>]'
+    if [[ "$file_basename" =~ $unsafe_fn_pattern ]]; then
+      [ "$BOOTUP" = "color" ] && $SETCOLOR_FAILURE
+      echo "${msg_security_warning_suspicious_chars_in_part_img_filename}: $file_basename" | tee --append ${OCS_LOGFILE}
+      [ "$BOOTUP" = "color" ] && $SETCOLOR_NORMAL
+      return 1
+    fi
     if [ -e "$target_d/$img_file.dd-img" -o \
 	 -n "$(ls "$target_d"/$img_file.dd-img.aa* 2>/dev/null)" -o \
 	 -n "$(ls "$target_d"/$img_file.dd-ptcl-img.* 2>/dev/null)" ]; then
@@ -155,17 +163,17 @@ _EOT_
     case "$unzip_stdin_cmd" in
       cat)
         # No compression, so the image file can be read directly.
-        # Replace stdin "-s -" as the source file.
-        cmd_partclone_check="$(echo $cmd_partclone_check | sed -r -e "s|-s -|-s \"$target_d\"/$img_file_prefix|")"
-        echo "LC_ALL=C $cmd_partclone_check" | tee -a $ocs_log_dir/ocs-chk-img.log
-        eval LC_ALL=C $cmd_partclone_check
-	rc=$?
+        # Run partclone.chkimg directly with quoted file path without eval.
+        echo "LC_ALL=C partclone.chkimg -L $ocs_log_dir/${img_file}-img-chk.log $PARTCLONE_CHKIMG_OPT -s \"$target_d/$img_file_prefix\"" | tee -a $ocs_log_dir/ocs-chk-img.log
+        LC_ALL=C partclone.chkimg -L "$ocs_log_dir/${img_file}-img-chk.log" $PARTCLONE_CHKIMG_OPT -s "$target_d/$img_file_prefix"
+        rc=$?
         ;;
       *)
-        # Compressed image. Use unzip command to output stdout
-        run_cmd_="$unzip_stdin_cmd \"$target_d\"/$img_file_prefix | LC_ALL=C $cmd_partclone_check"
-        echo "$run_cmd_" | tee -a $ocs_log_dir/ocs-chk-img.log
-        eval "$run_cmd_; retcodes=(\${PIPESTATUS[@]})"
+        # Compressed image. Use unzip command to output stdout.
+        # Run pipeline directly with quoted file path without eval.
+        echo "$unzip_stdin_cmd \"$target_d/$img_file_prefix\" | LC_ALL=C $cmd_partclone_check" | tee -a $ocs_log_dir/ocs-chk-img.log
+        $unzip_stdin_cmd "$target_d/$img_file_prefix" | LC_ALL=C $cmd_partclone_check
+        retcodes=(${PIPESTATUS[@]})
         if [ "${retcodes[0]}" -eq 0 -a "${retcodes[1]}" -eq 0 ]; then
           rc=0
         else

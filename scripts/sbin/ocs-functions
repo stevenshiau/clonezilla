@@ -1273,7 +1273,7 @@ is_safe_info_file() {
 
   local line key val
   local dangerous_keys='^(PATH|IFS|ENV|BASH_ENV|SHELLOPTS|BASHOPTS|CDPATH|GLOBIGNORE|PROMPT_COMMAND|LD_.*|PYTHON.*|PERL.*)$'
-  local quoted_unsafe='[\$`\\]'
+  local quoted_unsafe='[\$`\\;&|<>]'
   local unquoted_safe='^[-a-zA-Z0-9_.:/%+]*$'
 
   report_security_warning() {
@@ -1331,7 +1331,7 @@ is_safe_info_file() {
     elif [[ "$val" == \'*\' && "$val" == *\' ]]; then
       val="${val#\'}"
       val="${val%\'}"
-      if [[ "$val" == *\'* ]]; then
+      if [[ "$val" == *\'* ]] || [[ "$val" =~ $quoted_unsafe ]]; then
         report_security_warning "${msg_security_warning_disallowed_char_single_quoted} $key in $info_f"
         return 1
       fi
@@ -6714,6 +6714,14 @@ unicast_restore_by_partclone() {
   file_="$(unalias ls &>/dev/null; ls "$target_d"/$img_file.*-img* 2>/dev/null | sort | head -n 1)"
   if [ -n "${file_}" ]; then
     file_basename="$(basename ${file_})"
+    # Security check: Ensure partition image filename does not contain shell metacharacters
+    local unsafe_fn_pattern='[;&|\$`\\<>]'
+    if [[ "$file_basename" =~ $unsafe_fn_pattern ]]; then
+      [ "$BOOTUP" = "color" ] && $SETCOLOR_FAILURE
+      echo "${msg_security_warning_suspicious_chars_in_part_img_filename}: $file_basename" | tee --append ${OCS_LOGFILE}
+      [ "$BOOTUP" = "color" ] && $SETCOLOR_NORMAL
+      return 1
+    fi
     if [ -n "$(echo $file_basename | grep -Eo -- "-ptcl-img")" ]; then
       # new format, image file is like: sda1.ext4-ptcl-img.gz, sda1.ext4-ptcl-img.gz.aa
       fs_="$(echo $file_basename | sed -e "s/^$img_file\.//g" -e "s/-ptcl-img.*//g")"
@@ -6832,17 +6840,21 @@ _EOT_
     case "$unzip_stdin_cmd" in
       cat)
         # No compression, so the image file can be read directly.
-        # Replace stdin "-s -" as the source file.
-        cmd_partclone_rest="$(echo $cmd_partclone_rest | sed -r -e "s|-s -|-s \"$target_d\"/$img_file_prefix|")"
-        echo "LC_ALL=C $cmd_partclone_rest" | tee -a ${OCS_LOGFILE}
-        eval $cmd_partclone_rest
-	rc=$?
+        # Run partclone directly with quoted file path without eval.
+        echo "LC_ALL=C $cmd_partclone_rest with -s \"$target_d/$img_file_prefix\"" | tee -a ${OCS_LOGFILE}
+        if [ "$fs_" != "dd" ]; then
+          LC_ALL=C partclone.${fs_} $pt_opt_extra $PARTCLONE_RESTORE_OPT $ptcl_write_dio_opt -L "$partclone_img_info_tmp" -s "$target_d/$img_file_prefix" -r -o "$part"
+        else
+          LC_ALL=C partclone.dd $pt_opt_extra $PARTCLONE_RESTORE_OPT_DD $ptcl_write_dio_opt -L "$partclone_img_info_tmp" -s "$target_d/$img_file_prefix" -o "$part"
+        fi
+        rc=$?
         ;;
       *)
-        # Compressed image. Use unzip command to output stdout
-        run_cmd_="$unzip_stdin_cmd \"$target_d\"/$img_file_prefix 2> $unzip_cmd_error | LC_ALL=C $cmd_partclone_rest"
-        echo "$run_cmd_" | tee -a ${OCS_LOGFILE}
-        eval "$run_cmd_; retcodes=(\${PIPESTATUS[@]})"
+        # Compressed image. Use unzip command to output stdout.
+        # Run pipeline directly with quoted file path without eval.
+        echo "$unzip_stdin_cmd \"$target_d/$img_file_prefix\" 2> $unzip_cmd_error | LC_ALL=C $cmd_partclone_rest" | tee -a ${OCS_LOGFILE}
+        $unzip_stdin_cmd "$target_d/$img_file_prefix" 2> "$unzip_cmd_error" | LC_ALL=C $cmd_partclone_rest
+        retcodes=(${PIPESTATUS[@]})
         if [ "${retcodes[0]}" -eq 0 -a "${retcodes[1]}" -eq 0 ]; then
           rc=0
         else
@@ -7338,11 +7350,12 @@ do_unicast_stdin_restore() {
       UUID=""
       LABEL=""
       . "$target_d/swappt-${fn}.info"
-      [ -n "$UUID" ] && uuid_opt="-U $UUID"
-      [ -n "$LABEL" ] && label_opt="-L $LABEL"
-      mkswap_cmd="mkswap $label_opt $uuid_opt $part"
-      echo $mkswap_cmd
-      eval $mkswap_cmd
+      # Use bash array and execute mkswap directly without eval to prevent command injection
+      local -a mkswap_opts=()
+      [ -n "$LABEL" ] && mkswap_opts+=(-L "$LABEL")
+      [ -n "$UUID" ] && mkswap_opts+=(-U "$UUID")
+      echo "mkswap ${mkswap_opts[*]} $part"
+      mkswap "${mkswap_opts[@]}" "$part"
       echo $msg_delimiter_star_line
     else
       [ "$BOOTUP" = "color" ] && $SETCOLOR_FAILURE
