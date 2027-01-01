@@ -720,4 +720,150 @@ if ! grep -q "root=UUID=8887878f-a607-4d71-896e-6aa60c5d603e" "$MOCK_BOOT_PART/g
 fi
 echo "PASS: EFI/debian/grub.cfg on the ESP and separate XFS /boot configs successfully updated with the new root UUID."
 
+# -------------------------------------------------------------
+# TEST 10: ZFS reguid updates EFI bootloader on ESP and boot pool grub.cfg
+# -------------------------------------------------------------
+echo "--- Test 10: ZFS reguid updates /EFI/ubuntu/grub.cfg on ESP and bpool grub.cfg ---"
+MOCK_ZFS_ESP="$TMP_DIR/mock_zfs_esp"
+MOCK_BPOOL="$TMP_DIR/mock_bpool"
+mkdir -p "$MOCK_ZFS_ESP/EFI/ubuntu" "$MOCK_BPOOL/boot/grub"
+
+OLD_BPOOL_GUID="11669959192160078484"
+NEW_BPOOL_GUID="15243128905678901234"
+
+cat << EOF > "$MOCK_ZFS_ESP/EFI/ubuntu/grub.cfg"
+search.fs_uuid $OLD_BPOOL_GUID root hd0,gpt2
+set prefix=(\$root)'/BOOT/ubuntu_14697/grub@'
+configfile \$prefix/grub.cfg
+EOF
+
+cat << EOF > "$MOCK_BPOOL/boot/grub/grub.cfg"
+search --no-floppy --fs-uuid --set=root $OLD_BPOOL_GUID
+linux /BOOT/ubuntu_14697/vmlinuz root=ZFS=rpool/ROOT/ubuntu_14697 ro quiet
+initrd /BOOT/ubuntu_14697/initrd.img
+EOF
+
+rm -f "/tmp/ocs_uuid_map.txt"
+
+bash -c '
+  '"$(sed -n '/^get_disk_or_part_list() {/,/^} # end of get_disk_or_part_list/p' scripts/sbin/ocs-functions)"'
+  '"$(sed -n '/^reguid_target_zfs_pools() {/,/^} # end of reguid_target_zfs_pools/p' scripts/sbin/ocs-functions)"'
+  '"$(sed -n '/^update_target_esp_and_bootloader_uuid() {/,/^} # end of update_target_esp_and_bootloader_uuid/p' scripts/sbin/ocs-functions)"'
+
+  MOCK_BIN="'"$TMP_DIR"'/zfs_test10_bin"
+  mkdir -p "$MOCK_BIN"
+  export PATH="$MOCK_BIN:$PATH"
+
+  cat << "EOF" > "$MOCK_BIN/zpool"
+#!/bin/bash
+case "$1" in
+  import)
+    if [ "$2" = "-d" ]; then
+      if [ "$#" -eq 3 ]; then
+        echo "  pool: bpool"
+        echo "    id: 11669959192160078484"
+      fi
+      exit 0
+    elif [ "$2" = "-f" ]; then
+      # Simulating zpool import -f -R <altroot> -d <vdev_dir> <id> <temp_pool>
+      # Copy mock bpool files into altroot
+      altroot="$4"
+      if [ -d "$altroot" ]; then
+        cp -r "'"$MOCK_BPOOL"'"/* "$altroot"/ 2>/dev/null || true
+      fi
+      exit 0
+    fi
+    exit 0
+    ;;
+  reguid)
+    exit 0
+    ;;
+  get)
+    if [ "$2" = "guid" ] || [ "$4" = "guid" ]; then
+      echo "15243128905678901234"
+      exit 0
+    fi
+    exit 0
+    ;;
+  list)
+    echo "15243128905678901234"
+    exit 0
+    ;;
+  export)
+    exit 0
+    ;;
+esac
+EOF
+  chmod +x "$MOCK_BIN/zpool"
+
+  cat << "EOF" > "$MOCK_BIN/zfs"
+#!/bin/bash
+exit 0
+EOF
+  chmod +x "$MOCK_BIN/zfs"
+
+  cat << "EOF" > "$MOCK_BIN/blkid"
+#!/bin/bash
+case "$*" in
+  *nvme0n1p1*) echo "vfat" ;;
+  *nvme0n1p2*) echo "zfs_member" ;;
+  *) echo "zfs_member" ;;
+esac
+EOF
+  chmod +x "$MOCK_BIN/blkid"
+
+  get_disk_or_part_list() {
+    case "$1" in
+      nvme0n1) echo "nvme0n1p1 nvme0n1p2" ;;
+      *) echo "$1" ;;
+    esac
+  }
+
+  mount() {
+    if [[ "$1" == *nvme0n1p1 ]]; then
+      cp -r "'"$MOCK_ZFS_ESP"'"/* "$2"/ 2>/dev/null || true
+    fi
+    return 0
+  }
+  umount() {
+    if [[ -d "$1/EFI" ]]; then
+      cp -r "$1"/* "'"$MOCK_ZFS_ESP"'"/ 2>/dev/null || true
+    fi
+    return 0
+  }
+  export -f mount umount get_disk_or_part_list
+
+  export OCS_TEST_MODE="yes"
+  OCS_LOGFILE="'"$TMP_DIR"'/ocs.log"
+
+  # 1. Run reguid_target_zfs_pools
+  reguid_target_zfs_pools "nvme0n1"
+
+  # 2. Run update_target_esp_and_bootloader_uuid
+  update_target_esp_and_bootloader_uuid "nvme0n1"
+'
+
+if [ ! -f "/tmp/ocs_uuid_map.txt" ]; then
+  echo "FAIL: /tmp/ocs_uuid_map.txt was not generated for ZFS pool GUID change!"
+  exit 1
+fi
+if ! grep -q "$OLD_BPOOL_GUID $NEW_BPOOL_GUID bpool" "/tmp/ocs_uuid_map.txt"; then
+  echo "FAIL: UUID map missing ZFS bpool entry! Contents:"
+  cat "/tmp/ocs_uuid_map.txt"
+  exit 1
+fi
+if ! grep -q "search.fs_uuid $NEW_BPOOL_GUID root hd0,gpt2" "$MOCK_ZFS_ESP/EFI/ubuntu/grub.cfg"; then
+  echo "FAIL: EFI/ubuntu/grub.cfg was not updated with new bpool GUID! Contents:"
+  cat "$MOCK_ZFS_ESP/EFI/ubuntu/grub.cfg"
+  exit 1
+fi
+if grep -q "$OLD_BPOOL_GUID" "$MOCK_ZFS_ESP/EFI/ubuntu/grub.cfg"; then
+  echo "FAIL: Old bpool GUID still present in EFI/ubuntu/grub.cfg!"
+  cat "$MOCK_ZFS_ESP/EFI/ubuntu/grub.cfg"
+  exit 1
+fi
+
+rm -f "/tmp/ocs_uuid_map.txt"
+echo "PASS: ZFS pool GUID successfully re-randomized, recorded in mapping, and updated in /EFI/ubuntu/grub.cfg on the ESP."
+
 echo "=== All MDRAID, ZFS, LVM & Filesystem UUID/GUID Update Tests Passed Successfully! ==="

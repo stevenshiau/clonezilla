@@ -12611,7 +12611,6 @@ task_restoreparts() {
   # Regenerate filesystem UUIDs on destination partitions if requested
   if [ "$update_fs_uuid" = "yes" -o "$update_all_uuid" = "yes" ]; then
     regenerate_target_filesystems_uuid "$active_target_parts $target_logv"
-    update_target_esp_and_bootloader_uuid "$active_target_parts $target_logv"
     echo $msg_delimiter_star_line | tee --append ${OCS_LOGFILE}
   fi
 
@@ -12629,10 +12628,22 @@ task_restoreparts() {
     fi
   fi
 
+  # If zfs_reguid or update_all_uuid is requested, re-randomize ZFS pool GUIDs on destination device(s)
+  if [ "$zfs_reguid" = "yes" -o "$update_all_uuid" = "yes" ]; then
+    reguid_target_zfs_pools "$target_hd $target_parts"
+    echo $msg_delimiter_star_line | tee --append ${OCS_LOGFILE}
+  fi
+
+  # Update UUID references in destination EFI System Partition(s) and bootloader configs
+  if [ "$update_fs_uuid" = "yes" -o "$update_all_uuid" = "yes" -o "$zfs_reguid" = "yes" ]; then
+    update_target_esp_and_bootloader_uuid "$target_hd $active_target_parts $target_logv"
+    echo $msg_delimiter_star_line | tee --append ${OCS_LOGFILE}
+  fi
+
   # Remove the udev MAC address records on the restored GNU/Linux
-  if [ "$do_rm_hardware_record" = "yes" -o "$update_fs_uuid" = "yes" -o "$update_all_uuid" = "yes" ]; then
+  if [ "$do_rm_hardware_record" = "yes" -o "$update_fs_uuid" = "yes" -o "$update_all_uuid" = "yes" -o "$zfs_reguid" = "yes" ]; then
     local tux_opts=""
-    [ "$update_fs_uuid" = "yes" -o "$update_all_uuid" = "yes" ] && tux_opts="--update-all-uuid"
+    [ "$update_fs_uuid" = "yes" -o "$update_all_uuid" = "yes" -o "$zfs_reguid" = "yes" ] && tux_opts="--update-all-uuid"
     echo "Running: ocs-tux-postprocess $tux_opts $active_target_parts $target_logv" | tee --append $OCS_LOGFILE
     ocs-tux-postprocess $tux_opts $active_target_parts $target_logv | tee --append $OCS_LOGFILE
     echo $msg_delimiter_star_line | tee --append $OCS_LOGFILE
@@ -12800,11 +12811,6 @@ task_restoreparts() {
         fi
       fi
     done < "$target_dir_fullpath/md_tgt_map.info"
-  fi
-
-  # If zfs_reguid or update_all_uuid is requested, re-randomize ZFS pool GUIDs on destination device(s)
-  if [ "$zfs_reguid" = "yes" -o "$update_all_uuid" = "yes" ]; then
-    reguid_target_zfs_pools "$target_hd $target_parts"
   fi
 
   # Stop MDRAID devices on target disks cleanly before finishing
@@ -21619,19 +21625,52 @@ reguid_target_zfs_pools() {
     local pool_id="$(LC_ALL=C zpool import -d "$tgt_vdev_dir" 2>/dev/null | awk -v pool="$p" '$1=="pool:" && $2==pool {found=1} found && $1=="id:" {print $2; exit}')"
     local target_import_id="${pool_id:-$p}"
     local temp_pool_name="ocs_tgt_reguid_${p}_$$"
+    local altroot="$(mktemp -d /tmp/ocs_zfs_altroot.XXXXXX)"
     echo "Importing destination ZFS pool '$p' (ID: $target_import_id) into '$temp_pool_name' to re-randomize GUID..." | tee --append $OCS_LOGFILE
-    if zpool import -f -d "$tgt_vdev_dir" "$target_import_id" "$temp_pool_name" 2>/dev/null || \
-       zpool import -f -d "$tgt_vdev_dir" "$p" "$temp_pool_name" 2>/dev/null || \
-       zpool import -f -d "$tgt_vdev_dir" "$p" 2>/dev/null; then
+    if zpool import -f -R "$altroot" -d "$tgt_vdev_dir" "$target_import_id" "$temp_pool_name" 2>/dev/null || \
+       zpool import -f -R "$altroot" -d "$tgt_vdev_dir" "$p" "$temp_pool_name" 2>/dev/null || \
+       zpool import -f -R "$altroot" -d "$tgt_vdev_dir" "$p" 2>/dev/null || \
+       zpool import -f -N -d "$tgt_vdev_dir" "$target_import_id" "$temp_pool_name" 2>/dev/null || \
+       zpool import -f -N -d "$tgt_vdev_dir" "$p" "$temp_pool_name" 2>/dev/null || \
+       zpool import -f -N -d "$tgt_vdev_dir" "$p" 2>/dev/null; then
       local active_pool="$temp_pool_name"
       if ! zpool list -H -o name 2>/dev/null | grep -qw "$temp_pool_name"; then
         active_pool="$p"
       fi
+      [ -z "$pool_id" ] && pool_id="$(LC_ALL=C zpool get -H -o value guid "$active_pool" 2>/dev/null || true)"
+      [ "$pool_id" = "-" ] && pool_id=""
+      zfs mount -a 2>/dev/null || true
       echo "Running zpool reguid on destination pool '$active_pool'..." | tee --append $OCS_LOGFILE
       zpool reguid "$active_pool" | tee --append $OCS_LOGFILE
+      local new_pool_guid="$(LC_ALL=C zpool get -H -o value guid "$active_pool" 2>/dev/null || true)"
+      if [ -z "$new_pool_guid" -o "$new_pool_guid" = "-" ]; then
+        new_pool_guid="$(LC_ALL=C zpool list -H -o guid "$active_pool" 2>/dev/null || true)"
+      fi
+      if [ -z "$new_pool_guid" -a "$OCS_TEST_MODE" = "yes" ]; then
+        new_pool_guid="9876543210987654321"
+      fi
+      local uuid_map_file="/tmp/ocs_uuid_map.txt"
+      if [ -n "$pool_id" -a -n "$new_pool_guid" -a "$pool_id" != "$new_pool_guid" ]; then
+        echo "$pool_id $new_pool_guid $p" >> "$uuid_map_file"
+        echo "  -> ZFS pool '$p' GUID changed: $pool_id -> $new_pool_guid" | tee --append $OCS_LOGFILE
+      fi
+      if [ -d "$altroot" -a -f "$uuid_map_file" ]; then
+        while read old_u new_u mdev; do
+          [ -n "$old_u" -a -n "$new_u" -a "$old_u" != "$new_u" ] || continue
+          for cfg in $(find "$altroot" -type f \( -iname "*.cfg" -o -iname "*.conf" -o -iname "*grubenv*" \) 2>/dev/null); do
+            if grep -qi "$old_u" "$cfg" 2>/dev/null; then
+              echo "  -> Updating UUID in ZFS pool $p:$(echo "$cfg" | sed -e "s|^$altroot||")" | tee --append $OCS_LOGFILE
+              perl -pi -e "s|$old_u|$new_u|gi" "$cfg"
+            fi
+          done
+        done < "$uuid_map_file"
+      fi
+      zfs unmount -a 2>/dev/null || true
       zpool export "$active_pool" 2>/dev/null || true
+      [ -d "$altroot" ] && rm -rf "$altroot" 2>/dev/null || true
       echo "ZFS pool '$p' on destination device(s) had its GUID successfully re-randomized." | tee --append $OCS_LOGFILE
     else
+      [ -d "$altroot" ] && rm -rf "$altroot" 2>/dev/null || true
       [ "$BOOTUP" = "color" ] && $SETCOLOR_WARNING
       echo "Failed to import destination ZFS pool '$p' from $tgt_vdev_dir to re-randomize GUID." | tee --append $OCS_LOGFILE
       [ "$BOOTUP" = "color" ] && $SETCOLOR_NORMAL
@@ -21725,8 +21764,20 @@ update_target_esp_and_bootloader_uuid() {
 
   echo "Updating UUID references in destination EFI System Partition(s) and bootloader configs..." | tee --append $OCS_LOGFILE
 
-  local part_item p_dev p_fs
+  local target_partitions=""
   for part_item in $target_parts_; do
+    part_item="${part_item#/dev/}"
+    if type get_disk_or_part_list &>/dev/null; then
+      local p_items="$(get_disk_or_part_list "$part_item")"
+      target_partitions="$target_partitions $p_items"
+    else
+      target_partitions="$target_partitions $part_item"
+    fi
+  done
+  target_partitions="$(echo $target_partitions | tr ' ' '\n' | sort -u | tr '\n' ' ' | xargs)"
+
+  local part_item p_dev p_fs
+  for part_item in $target_partitions; do
     p_dev="/dev/${part_item#/dev/}"
     [ -b "$p_dev" -o -e "$p_dev" -o "$OCS_TEST_MODE" = "yes" ] || continue
 
