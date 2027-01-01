@@ -8162,7 +8162,7 @@ save_logv() {
         break
       fi
       # --- THIN PROVISIONING ---
-      file_system="$(LC_ALL=C file -Ls $LOGV | awk -F":" '{print $2}')"
+      file_system="$(LC_ALL=C file -Ls $LOGV | cut -d':' -f2- | sed -e 's|^[[:space:]]*||')"
       echo "$LOGV $file_system" | tee -a $LOGV_PARSE_CONF
       break
      fi 
@@ -8217,12 +8217,10 @@ save_logv() {
    [ ! -e "$lv" ] && continue
    fn="$(to_ocs_dev_img_name $lv)"
    echo "Saving $lv as filename: $fn. $lv info: $fs" | tee --append $OCS_LOGFILE
-   # skip swap or extended partition
+   # skip swap partition
    case "$fs" in 
      *[Ss][Ww][Aa][Pp]*)
        output_swap_partition_uuid_label $lv "$target_dir_fullpath/swappt-$(to_filename ${fn}).info"
-       continue ;;
-     *extended*) 
        continue ;;
    esac
    # --- THIN PROVISIONING ---
@@ -18621,7 +18619,7 @@ onthefly_feed_partition_or_lv_in_server() {
      [ "$is_in_chosen_partition" = "no" ] && continue
      # if it's swap, output the labe and uuid only.
      case "$fs" in 
-       *[Ss][Ww][Aa][Pp]*|*extended*)
+       *[Ss][Ww][Aa][Pp]*)
          continue ;;
      esac
      feed_dev_in_onthefly_server $fs $lv
@@ -18732,8 +18730,6 @@ onthefly_receive_partition_or_lv_in_client() {
           echo "mkswap $label_opt $uuid_opt $lv"
           mkswap $label_opt $uuid_opt $lv
           echo $msg_delimiter_star_line
-          continue ;;
-        *extended*) 
           continue ;;
       esac
     fi
