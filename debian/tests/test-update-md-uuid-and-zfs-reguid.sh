@@ -730,15 +730,17 @@ mkdir -p "$MOCK_ZFS_ESP/EFI/ubuntu" "$MOCK_BPOOL/boot/grub"
 
 OLD_BPOOL_GUID="11669959192160078484"
 NEW_BPOOL_GUID="15243128905678901234"
+OLD_BPOOL_HEX="a1f4060e20018a94"
+NEW_BPOOL_HEX="d38a78fa687acff2"
 
 cat << EOF > "$MOCK_ZFS_ESP/EFI/ubuntu/grub.cfg"
-search.fs_uuid $OLD_BPOOL_GUID root hd0,gpt2
+search.fs_uuid $OLD_BPOOL_HEX root hd0,gpt2
 set prefix=(\$root)'/BOOT/ubuntu_14697/grub@'
 configfile \$prefix/grub.cfg
 EOF
 
 cat << EOF > "$MOCK_BPOOL/boot/grub/grub.cfg"
-search --no-floppy --fs-uuid --set=root $OLD_BPOOL_GUID
+search --no-floppy --fs-uuid --set=root $OLD_BPOOL_HEX
 linux /BOOT/ubuntu_14697/vmlinuz root=ZFS=rpool/ROOT/ubuntu_14697 ro quiet
 initrd /BOOT/ubuntu_14697/initrd.img
 EOF
@@ -747,6 +749,7 @@ rm -f "/tmp/ocs_uuid_map.txt"
 
 bash -c '
   '"$(sed -n '/^get_disk_or_part_list() {/,/^} # end of get_disk_or_part_list/p' scripts/sbin/ocs-functions)"'
+  '"$(sed -n '/^conv_guid_dec_to_hex() {/,/^} # end of conv_guid_dec_to_hex/p' scripts/sbin/ocs-functions)"'
   '"$(sed -n '/^reguid_target_zfs_pools() {/,/^} # end of reguid_target_zfs_pools/p' scripts/sbin/ocs-functions)"'
   '"$(sed -n '/^update_target_esp_and_bootloader_uuid() {/,/^} # end of update_target_esp_and_bootloader_uuid/p' scripts/sbin/ocs-functions)"'
 
@@ -770,6 +773,7 @@ case "$1" in
       altroot="$4"
       if [ -d "$altroot" ]; then
         cp -r "'"$MOCK_BPOOL"'"/* "$altroot"/ 2>/dev/null || true
+        echo "$altroot" > "'"$TMP_DIR"'/test10_altroot.path"
       fi
       exit 0
     fi
@@ -790,6 +794,12 @@ case "$1" in
     exit 0
     ;;
   export)
+    if [ -f "'"$TMP_DIR"'/test10_altroot.path" ]; then
+      ar="$(cat "'"$TMP_DIR"'/test10_altroot.path")"
+      if [ -d "$ar" ]; then
+        cp -r "$ar"/* "'"$MOCK_BPOOL"'"/ 2>/dev/null || true
+      fi
+    fi
     exit 0
     ;;
 esac
@@ -798,6 +808,18 @@ EOF
 
   cat << "EOF" > "$MOCK_BIN/zfs"
 #!/bin/bash
+case "$1" in
+  list)
+    echo "bpool/BOOT/ubuntu_14697"
+    exit 0
+    ;;
+  mount)
+    exit 0
+    ;;
+  unmount)
+    exit 0
+    ;;
+esac
 exit 0
 EOF
   chmod +x "$MOCK_BIN/zfs"
@@ -828,6 +850,8 @@ EOF
   umount() {
     if [[ -d "$1/EFI" ]]; then
       cp -r "$1"/* "'"$MOCK_ZFS_ESP"'"/ 2>/dev/null || true
+    elif [[ -d "$1/boot" ]]; then
+      cp -r "$1"/* "'"$MOCK_BPOOL"'"/ 2>/dev/null || true
     fi
     return 0
   }
@@ -848,22 +872,37 @@ if [ ! -f "/tmp/ocs_uuid_map.txt" ]; then
   exit 1
 fi
 if ! grep -q "$OLD_BPOOL_GUID $NEW_BPOOL_GUID bpool" "/tmp/ocs_uuid_map.txt"; then
-  echo "FAIL: UUID map missing ZFS bpool entry! Contents:"
+  echo "FAIL: UUID map missing ZFS bpool decimal entry! Contents:"
   cat "/tmp/ocs_uuid_map.txt"
   exit 1
 fi
-if ! grep -q "search.fs_uuid $NEW_BPOOL_GUID root hd0,gpt2" "$MOCK_ZFS_ESP/EFI/ubuntu/grub.cfg"; then
-  echo "FAIL: EFI/ubuntu/grub.cfg was not updated with new bpool GUID! Contents:"
+if ! grep -q "$OLD_BPOOL_HEX $NEW_BPOOL_HEX bpool" "/tmp/ocs_uuid_map.txt"; then
+  echo "FAIL: UUID map missing ZFS bpool hexadecimal entry! Contents:"
+  cat "/tmp/ocs_uuid_map.txt"
+  exit 1
+fi
+if ! grep -q "search.fs_uuid $NEW_BPOOL_HEX root hd0,gpt2" "$MOCK_ZFS_ESP/EFI/ubuntu/grub.cfg"; then
+  echo "FAIL: EFI/ubuntu/grub.cfg was not updated with new bpool hex GUID! Contents:"
   cat "$MOCK_ZFS_ESP/EFI/ubuntu/grub.cfg"
   exit 1
 fi
-if grep -q "$OLD_BPOOL_GUID" "$MOCK_ZFS_ESP/EFI/ubuntu/grub.cfg"; then
-  echo "FAIL: Old bpool GUID still present in EFI/ubuntu/grub.cfg!"
+if grep -q "$OLD_BPOOL_HEX" "$MOCK_ZFS_ESP/EFI/ubuntu/grub.cfg"; then
+  echo "FAIL: Old bpool hex GUID still present in EFI/ubuntu/grub.cfg!"
   cat "$MOCK_ZFS_ESP/EFI/ubuntu/grub.cfg"
+  exit 1
+fi
+if ! grep -q "search --no-floppy --fs-uuid --set=root $NEW_BPOOL_HEX" "$MOCK_BPOOL/boot/grub/grub.cfg"; then
+  echo "FAIL: bpool /boot/grub/grub.cfg was not updated with new bpool hex GUID! Contents:"
+  cat "$MOCK_BPOOL/boot/grub/grub.cfg"
+  exit 1
+fi
+if grep -q "$OLD_BPOOL_HEX" "$MOCK_BPOOL/boot/grub/grub.cfg"; then
+  echo "FAIL: Old bpool hex GUID still present in bpool /boot/grub/grub.cfg!"
+  cat "$MOCK_BPOOL/boot/grub/grub.cfg"
   exit 1
 fi
 
 rm -f "/tmp/ocs_uuid_map.txt"
-echo "PASS: ZFS pool GUID successfully re-randomized, recorded in mapping, and updated in /EFI/ubuntu/grub.cfg on the ESP."
+echo "PASS: ZFS pool GUID successfully re-randomized, recorded in mapping, and updated in /EFI/ubuntu/grub.cfg on the ESP and /boot/grub/grub.cfg on bpool."
 
 echo "=== All MDRAID, ZFS, LVM & Filesystem UUID/GUID Update Tests Passed Successfully! ==="

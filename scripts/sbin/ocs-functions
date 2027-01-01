@@ -21571,6 +21571,21 @@ update_target_mdraid_uuid() {
   mdadm -A --scan 2>/dev/null || true
 } # end of update_target_mdraid_uuid
 #
+conv_guid_dec_to_hex() {
+  # Function to convert a decimal 64-bit unsigned pool GUID into a 16-char lowercase hex string for GRUB fs_uuid
+  local dec="$1"
+  local hex=""
+  if [[ "$dec" =~ ^[0-9]+$ ]]; then
+    hex="$(printf "%016llx" "$dec" 2>/dev/null || printf "%016x" "$dec" 2>/dev/null || true)"
+    if [ -z "$hex" ] || [ ${#hex} -lt 16 ]; then
+      hex="$(echo "obase=16; $dec" | bc 2>/dev/null | tr '[:upper:]' '[:lower:]' | xargs printf "%016s" 2>/dev/null | tr ' ' '0')"
+    fi
+  elif [[ "$dec" =~ ^[0-9a-fA-F]+$ ]]; then
+    hex="$(echo "$dec" | tr '[:upper:]' '[:lower:]')"
+  fi
+  echo "$hex"
+} # end of conv_guid_dec_to_hex
+#
 reguid_target_zfs_pools() {
   # Function to re-randomize ZFS pool GUID on destination device(s).
   # Uses an isolated vdev search directory containing exclusively destination partitions,
@@ -21640,6 +21655,11 @@ reguid_target_zfs_pools() {
       [ -z "$pool_id" ] && pool_id="$(LC_ALL=C zpool get -H -o value guid "$active_pool" 2>/dev/null || true)"
       [ "$pool_id" = "-" ] && pool_id=""
       zfs mount -a 2>/dev/null || true
+      if type zfs &>/dev/null; then
+        for ds in $(LC_ALL=C zfs list -H -o name -r "$active_pool" 2>/dev/null); do
+          zfs mount "$ds" 2>/dev/null || true
+        done
+      fi
       echo "Running zpool reguid on destination pool '$active_pool'..." | tee --append $OCS_LOGFILE
       zpool reguid "$active_pool" | tee --append $OCS_LOGFILE
       local new_pool_guid="$(LC_ALL=C zpool get -H -o value guid "$active_pool" 2>/dev/null || true)"
@@ -21653,6 +21673,24 @@ reguid_target_zfs_pools() {
       if [ -n "$pool_id" -a -n "$new_pool_guid" -a "$pool_id" != "$new_pool_guid" ]; then
         echo "$pool_id $new_pool_guid $p" >> "$uuid_map_file"
         echo "  -> ZFS pool '$p' GUID changed: $pool_id -> $new_pool_guid" | tee --append $OCS_LOGFILE
+        local old_guid_hex=""
+        local new_guid_hex=""
+        if type conv_guid_dec_to_hex &>/dev/null; then
+          old_guid_hex="$(conv_guid_dec_to_hex "$pool_id")"
+          new_guid_hex="$(conv_guid_dec_to_hex "$new_pool_guid")"
+        else
+          old_guid_hex="$(printf "%016llx" "$pool_id" 2>/dev/null || printf "%016x" "$pool_id" 2>/dev/null || true)"
+          new_guid_hex="$(printf "%016llx" "$new_pool_guid" 2>/dev/null || printf "%016x" "$new_pool_guid" 2>/dev/null || true)"
+        fi
+        if [ -n "$old_guid_hex" -a -n "$new_guid_hex" -a "$old_guid_hex" != "$new_guid_hex" ]; then
+          echo "$old_guid_hex $new_guid_hex $p" >> "$uuid_map_file"
+          echo "  -> ZFS pool '$p' hex GUID changed: $old_guid_hex -> $new_guid_hex" | tee --append $OCS_LOGFILE
+          local old_hex_unpadded="${old_guid_hex#"${old_guid_hex%%[!0]*}"}"
+          local new_hex_unpadded="${new_guid_hex#"${new_guid_hex%%[!0]*}"}"
+          if [ -n "$old_hex_unpadded" -a -n "$new_hex_unpadded" -a "$old_hex_unpadded" != "$old_guid_hex" ]; then
+            echo "$old_hex_unpadded $new_hex_unpadded $p" >> "$uuid_map_file"
+          fi
+        fi
       fi
       if [ -d "$altroot" -a -f "$uuid_map_file" ]; then
         while read old_u new_u mdev; do
@@ -21664,6 +21702,7 @@ reguid_target_zfs_pools() {
             fi
           done
         done < "$uuid_map_file"
+        rm -f "$altroot/etc/zfs/zpool.cache" 2>/dev/null || true
       fi
       zfs unmount -a 2>/dev/null || true
       zpool export "$active_pool" 2>/dev/null || true
