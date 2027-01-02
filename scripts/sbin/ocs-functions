@@ -21765,12 +21765,33 @@ reguid_target_zfs_pools() {
               done
             fi
           done
+          # 5. Search any file under /etc matching old_u
+          if [ -d "$altroot/etc" ]; then
+            for ef in $(grep -r -l -i "$old_u" "$altroot/etc" 2>/dev/null); do
+              if [ -f "$ef" ]; then
+                echo "  -> Updating UUID in ZFS pool $p:$(echo "$ef" | sed -e "s|^$altroot||")" | tee --append $OCS_LOGFILE
+                perl -pi -e "s|$old_u|$new_u|gi" "$ef"
+              fi
+            done
+          fi
         done < "$uuid_map_file"
+
+        # Add rd.fstab=0 to ZFS kernel command line in GRUB configs so dracut does not hang on stale fstab device UUIDs inside initramfs
+        for gcfg in "$altroot/boot/grub/grub.cfg" "$altroot/boot/grub2/grub.cfg" \
+                    "$altroot/grub/grub.cfg" "$altroot/grub2/grub.cfg"; do
+          if [ -f "$gcfg" ]; then
+            if ! grep -q "rd\.fstab=0" "$gcfg"; then
+              echo "  -> Adding rd.fstab=0 to kernel cmdline in ZFS pool $p:$(echo "$gcfg" | sed -e "s|^$altroot||")" | tee --append $OCS_LOGFILE
+              perl -pi -e 's|^(\s*linux\S*\s+.*root=ZFS=\S+)(.*)$|\1 rd.fstab=0\2|g' "$gcfg"
+            fi
+          fi
+        done
+
         rm -f "$altroot/etc/zfs/zpool.cache" "$altroot"/*/etc/zfs/zpool.cache 2>/dev/null || true
         rm -f "$altroot/etc/udev/rules.d/70-persistent-*.rules" "$altroot"/*/etc/udev/rules.d/70-persistent-*.rules 2>/dev/null || true
         zpool set cachefile=none "$active_pool" 2>/dev/null || true
         zfs unmount -a 2>/dev/null || true
-        zpool export "$active_pool" 2>/dev/null || true
+        zpool export -f "$active_pool" 2>/dev/null || zpool export "$active_pool" 2>/dev/null || true
         rm -rf "$altroot"
       else
         rm -rf "$altroot" 2>/dev/null || true

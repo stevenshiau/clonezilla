@@ -792,10 +792,10 @@ case "$1" in
       done
       if [[ "$*" == *"bpool"* ]]; then
         cp -r "'"$MOCK_BPOOL"'"/* "$altroot"/ 2>/dev/null || true
-        echo "bpool:$altroot" >> "'"$TMP_DIR"'/test10_altroot.map"
+        echo "$altroot" > "'"$TMP_DIR"'/test10_altroot_bpool.path"
       elif [[ "$*" == *"rpool"* ]]; then
         cp -r "'"$MOCK_RPOOL"'"/* "$altroot"/ 2>/dev/null || true
-        echo "rpool:$altroot" >> "'"$TMP_DIR"'/test10_altroot.map"
+        echo "$altroot" > "'"$TMP_DIR"'/test10_altroot_rpool.path"
       fi
       exit 0
     fi
@@ -825,17 +825,16 @@ case "$1" in
     exit 0
     ;;
   export)
-    target_exp="$2"
-    if [ -f "'"$TMP_DIR"'/test10_altroot.map" ]; then
-      while IFS=: read p_name ar_dir; do
-        if [[ "$target_exp" == *"$p_name"* ]] && [ -d "$ar_dir" ]; then
-          if [ "$p_name" = "bpool" ]; then
-            cp -r "$ar_dir"/* "'"$MOCK_BPOOL"'"/ 2>/dev/null || true
-          elif [ "$p_name" = "rpool" ]; then
-            cp -r "$ar_dir"/* "'"$MOCK_RPOOL"'"/ 2>/dev/null || true
-          fi
-        fi
-      done < "'"$TMP_DIR"'/test10_altroot.map"
+    if [[ "$*" == *"bpool"* ]] && [ -f "'"$TMP_DIR"'/test10_altroot_bpool.path" ]; then
+      ar="$(cat "'"$TMP_DIR"'/test10_altroot_bpool.path")"
+      if [ -d "$ar" ]; then
+        cp -r "$ar"/* "'"$MOCK_BPOOL"'"/ 2>/dev/null || true
+      fi
+    elif [[ "$*" == *"rpool"* ]] && [ -f "'"$TMP_DIR"'/test10_altroot_rpool.path" ]; then
+      ar="$(cat "'"$TMP_DIR"'/test10_altroot_rpool.path")"
+      if [ -d "$ar" ]; then
+        cp -r "$ar"/* "'"$MOCK_RPOOL"'"/ 2>/dev/null || true
+      fi
     fi
     exit 0
     ;;
@@ -946,6 +945,12 @@ fi
 if grep -q "$OLD_BPOOL_GUID" "$MOCK_RPOOL/etc/fstab"; then
   echo "FAIL: Old bpool GUID still present in rpool /etc/fstab!"
   cat "$MOCK_RPOOL/etc/fstab"
+  exit 1
+fi
+
+if ! grep -q "rd\.fstab=0" "$MOCK_BPOOL/boot/grub/grub.cfg"; then
+  echo "FAIL: rd.fstab=0 was not added to kernel cmdline in bpool /boot/grub/grub.cfg! Contents:"
+  cat "$MOCK_BPOOL/boot/grub/grub.cfg"
   exit 1
 fi
 
