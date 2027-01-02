@@ -21640,6 +21640,13 @@ reguid_target_zfs_pools() {
 
   # Pass 1: Re-randomize GUIDs for all destination pools and record old/new GUID mappings (decimal and hex)
   for p in $pool_list; do
+    # Do not re-randomize GUID for boot pools (bpool), as the initial ramdisk (initrd.img)
+    # and early bootloader stubs have the boot pool's UUID compiled into their hooks.
+    # Changing bpool's GUID causes dracut to wait indefinitely for the original UUID.
+    if [ "$p" = "bpool" ] || [[ "$p" =~ ^.*boot.*pool.*$ ]]; then
+      echo "Skipping GUID re-randomization for boot pool '$p' to preserve initramfs boot compatibility." | tee --append $OCS_LOGFILE
+      continue
+    fi
     local pool_id="$(LC_ALL=C zpool import -d "$tgt_vdev_dir" 2>/dev/null | awk -v pool="$p" '$1=="pool:" && $2==pool {found=1} found && $1=="id:" {print $2; exit}')"
     local target_import_id="${pool_id:-$p}"
     echo "Importing destination ZFS pool '$p' (ID: $target_import_id) to re-randomize GUID..." | tee --append $OCS_LOGFILE
@@ -21692,6 +21699,7 @@ reguid_target_zfs_pools() {
   if [ -f "$uuid_map_file" ]; then
     echo "Updating system and bootloader configurations inside destination ZFS pool(s)..." | tee --append $OCS_LOGFILE
     for p in $pool_list; do
+      [ "$p" = "bpool" ] || [[ "$p" =~ ^.*boot.*pool.*$ ]] && continue
       local altroot="$(mktemp -d /tmp/ocs_zfs_altroot.XXXXXX)"
       if zpool import -f -N -R "$altroot" -d "$tgt_vdev_dir" "$p" 2>/dev/null || \
          zpool import -f -R "$altroot" -d "$tgt_vdev_dir" "$p" 2>/dev/null; then

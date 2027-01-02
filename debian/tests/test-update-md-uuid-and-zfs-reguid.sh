@@ -907,54 +907,33 @@ if [ ! -f "/tmp/ocs_uuid_map.txt" ]; then
   echo "FAIL: /tmp/ocs_uuid_map.txt was not generated for ZFS pool GUID change!"
   exit 1
 fi
-if ! grep -q "$OLD_BPOOL_GUID $NEW_BPOOL_GUID bpool" "/tmp/ocs_uuid_map.txt"; then
-  echo "FAIL: UUID map missing ZFS bpool decimal entry! Contents:"
+if ! grep -q "$OLD_RPOOL_GUID $NEW_RPOOL_GUID rpool" "/tmp/ocs_uuid_map.txt"; then
+  echo "FAIL: UUID map missing ZFS rpool decimal entry! Contents:"
   cat "/tmp/ocs_uuid_map.txt"
   exit 1
 fi
-if ! grep -q "$OLD_BPOOL_HEX $NEW_BPOOL_HEX bpool" "/tmp/ocs_uuid_map.txt"; then
-  echo "FAIL: UUID map missing ZFS bpool hexadecimal entry! Contents:"
+if ! grep -q "$OLD_RPOOL_HEX $NEW_RPOOL_HEX rpool" "/tmp/ocs_uuid_map.txt"; then
+  echo "FAIL: UUID map missing ZFS rpool hexadecimal entry! Contents:"
   cat "/tmp/ocs_uuid_map.txt"
   exit 1
 fi
-if ! grep -q "search.fs_uuid $NEW_BPOOL_HEX root hd0,gpt2" "$MOCK_ZFS_ESP/EFI/ubuntu/grub.cfg"; then
-  echo "FAIL: EFI/ubuntu/grub.cfg was not updated with new bpool hex GUID! Contents:"
+if grep -q "bpool" "/tmp/ocs_uuid_map.txt"; then
+  echo "FAIL: bpool should be skipped from reguid to preserve initramfs compatibility! Contents:"
+  cat "/tmp/ocs_uuid_map.txt"
+  exit 1
+fi
+if ! grep -q "search.fs_uuid $OLD_BPOOL_HEX root hd0,gpt2" "$MOCK_ZFS_ESP/EFI/ubuntu/grub.cfg"; then
+  echo "FAIL: EFI/ubuntu/grub.cfg bpool hex GUID was unexpectedly altered! Contents:"
   cat "$MOCK_ZFS_ESP/EFI/ubuntu/grub.cfg"
   exit 1
 fi
-if grep -q "$OLD_BPOOL_HEX" "$MOCK_ZFS_ESP/EFI/ubuntu/grub.cfg"; then
-  echo "FAIL: Old bpool hex GUID still present in EFI/ubuntu/grub.cfg!"
-  cat "$MOCK_ZFS_ESP/EFI/ubuntu/grub.cfg"
-  exit 1
-fi
-if ! grep -q "search --no-floppy --fs-uuid --set=root $NEW_BPOOL_HEX" "$MOCK_BPOOL/boot/grub/grub.cfg"; then
-  echo "FAIL: bpool /boot/grub/grub.cfg was not updated with new bpool hex GUID! Contents:"
-  cat "$MOCK_BPOOL/boot/grub/grub.cfg"
-  exit 1
-fi
-if grep -q "$OLD_BPOOL_HEX" "$MOCK_BPOOL/boot/grub/grub.cfg"; then
-  echo "FAIL: Old bpool hex GUID still present in bpool /boot/grub/grub.cfg!"
-  cat "$MOCK_BPOOL/boot/grub/grub.cfg"
-  exit 1
-fi
-if ! grep -q "/dev/disk/by-uuid/$NEW_BPOOL_GUID /boot zfs" "$MOCK_RPOOL/etc/fstab"; then
-  echo "FAIL: rpool /etc/fstab was not updated with new bpool GUID! Contents:"
-  cat "$MOCK_RPOOL/etc/fstab"
-  exit 1
-fi
-if grep -q "$OLD_BPOOL_GUID" "$MOCK_RPOOL/etc/fstab"; then
-  echo "FAIL: Old bpool GUID still present in rpool /etc/fstab!"
-  cat "$MOCK_RPOOL/etc/fstab"
-  exit 1
-fi
-
-if ! grep -q "rd\.fstab=0" "$MOCK_BPOOL/boot/grub/grub.cfg"; then
-  echo "FAIL: rd.fstab=0 was not added to kernel cmdline in bpool /boot/grub/grub.cfg! Contents:"
+if ! grep -q "search --no-floppy --fs-uuid --set=root $OLD_BPOOL_HEX" "$MOCK_BPOOL/boot/grub/grub.cfg"; then
+  echo "FAIL: bpool /boot/grub/grub.cfg bpool hex GUID was unexpectedly altered! Contents:"
   cat "$MOCK_BPOOL/boot/grub/grub.cfg"
   exit 1
 fi
 
 rm -f "/tmp/ocs_uuid_map.txt"
-echo "PASS: ZFS pool GUID successfully re-randomized, recorded in mapping, and updated in rpool /etc/fstab, bpool /boot/grub/grub.cfg, and ESP /EFI/ubuntu/grub.cfg."
+echo "PASS: Boot pool 'bpool' safely skipped from GUID re-randomization to preserve initramfs boot compatibility, while 'rpool' was successfully re-randomized."
 
 echo "=== All MDRAID, ZFS, LVM & Filesystem UUID/GUID Update Tests Passed Successfully! ==="
