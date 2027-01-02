@@ -781,9 +781,15 @@ case "$1" in
         echo "    id: 11669959192160078484"
       fi
       exit 0
-    elif [ "$2" = "-f" -a "$3" = "-R" ]; then
-      # Simulating zpool import -f -R <altroot> -d <vdev_dir> <p> <temp_pool>
-      altroot="$4"
+    elif [ "$2" = "-f" ] && [[ "$*" == *"-R "* ]]; then
+      args=("$@")
+      altroot=""
+      for ((i=0; i<${#args[@]}; i++)); do
+        if [ "${args[$i]}" = "-R" ]; then
+          altroot="${args[$((i+1))]}"
+          break
+        fi
+      done
       if [[ "$*" == *"bpool"* ]]; then
         cp -r "'"$MOCK_BPOOL"'"/* "$altroot"/ 2>/dev/null || true
         echo "bpool:$altroot" >> "'"$TMP_DIR"'/test10_altroot.map"
