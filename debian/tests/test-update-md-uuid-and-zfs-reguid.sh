@@ -932,8 +932,13 @@ if ! grep -q "search --no-floppy --fs-uuid --set=root $OLD_BPOOL_HEX" "$MOCK_BPO
   cat "$MOCK_BPOOL/boot/grub/grub.cfg"
   exit 1
 fi
+if ! grep -q "zfs_force=1" "$MOCK_BPOOL/boot/grub/grub.cfg"; then
+  echo "FAIL: zfs_force=1 was not added to kernel cmdline in bpool /boot/grub/grub.cfg! Contents:"
+  cat "$MOCK_BPOOL/boot/grub/grub.cfg"
+  exit 1
+fi
 
 rm -f "/tmp/ocs_uuid_map.txt"
-echo "PASS: Boot pool 'bpool' safely skipped from GUID re-randomization to preserve initramfs boot compatibility, while 'rpool' was successfully re-randomized."
+echo "PASS: Boot pool 'bpool' safely skipped from GUID re-randomization, 'rpool' re-randomized, and zfs_force=1 added to kernel cmdline."
 
 echo "=== All MDRAID, ZFS, LVM & Filesystem UUID/GUID Update Tests Passed Successfully! ==="

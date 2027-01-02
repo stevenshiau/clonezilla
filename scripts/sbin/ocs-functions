@@ -21699,7 +21699,6 @@ reguid_target_zfs_pools() {
   if [ -f "$uuid_map_file" ]; then
     echo "Updating system and bootloader configurations inside destination ZFS pool(s)..." | tee --append $OCS_LOGFILE
     for p in $pool_list; do
-      [ "$p" = "bpool" ] || [[ "$p" =~ ^.*boot.*pool.*$ ]] && continue
       local altroot="$(mktemp -d /tmp/ocs_zfs_altroot.XXXXXX)"
       if zpool import -f -N -R "$altroot" -d "$tgt_vdev_dir" "$p" 2>/dev/null || \
          zpool import -f -R "$altroot" -d "$tgt_vdev_dir" "$p" 2>/dev/null; then
@@ -21784,16 +21783,22 @@ reguid_target_zfs_pools() {
           fi
         done < "$uuid_map_file"
 
-        # Add rd.fstab=0 to ZFS kernel command line in GRUB configs so dracut does not hang on stale fstab device UUIDs inside initramfs
+        # Add zfs_force=1 to ZFS kernel command line in GRUB configs so dracut forces import of re-randomized pools
         for gcfg in "$altroot/boot/grub/grub.cfg" "$altroot/boot/grub2/grub.cfg" \
                     "$altroot/grub/grub.cfg" "$altroot/grub2/grub.cfg"; do
           if [ -f "$gcfg" ]; then
-            if ! grep -q "rd\.fstab=0" "$gcfg"; then
-              echo "  -> Adding rd.fstab=0 to kernel cmdline in ZFS pool $p:$(echo "$gcfg" | sed -e "s|^$altroot||")" | tee --append $OCS_LOGFILE
-              perl -pi -e 's|^(\s*linux\S*\s+.*root=ZFS=\S+)(.*)$|\1 rd.fstab=0\2|g' "$gcfg"
+            if ! grep -qE "(zfs_force=1|zfs\.force=1)" "$gcfg"; then
+              echo "  -> Adding zfs_force=1 to kernel cmdline in ZFS pool $p:$(echo "$gcfg" | sed -e "s|^$altroot||")" | tee --append $OCS_LOGFILE
+              perl -pi -e 's|^(\s*linux\S*\s+.*root=ZFS=\S+)(.*)$|\1 zfs_force=1\2|g' "$gcfg"
             fi
           fi
         done
+
+        if [ -f "$altroot/etc/default/grub" ]; then
+          if ! grep -qE "(zfs_force=1|zfs\.force=1)" "$altroot/etc/default/grub"; then
+            perl -pi -e 's|^(GRUB_CMDLINE_LINUX=.*)"$|\1 zfs_force=1"|g' "$altroot/etc/default/grub"
+          fi
+        fi
 
         rm -f "$altroot/etc/zfs/zpool.cache" "$altroot"/*/etc/zfs/zpool.cache 2>/dev/null || true
         rm -f "$altroot/etc/udev/rules.d/70-persistent-*.rules" "$altroot"/*/etc/udev/rules.d/70-persistent-*.rules 2>/dev/null || true
