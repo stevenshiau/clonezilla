@@ -21642,15 +21642,10 @@ reguid_target_zfs_pools() {
   for p in $pool_list; do
     local pool_id="$(LC_ALL=C zpool import -d "$tgt_vdev_dir" 2>/dev/null | awk -v pool="$p" '$1=="pool:" && $2==pool {found=1} found && $1=="id:" {print $2; exit}')"
     local target_import_id="${pool_id:-$p}"
-    local temp_pool_name="ocs_tgt_reguid_${p}_$$"
-    echo "Importing destination ZFS pool '$p' (ID: $target_import_id) into '$temp_pool_name' to re-randomize GUID..." | tee --append $OCS_LOGFILE
-    if zpool import -f -N -d "$tgt_vdev_dir" "$target_import_id" "$temp_pool_name" 2>/dev/null || \
-       zpool import -f -N -d "$tgt_vdev_dir" "$p" "$temp_pool_name" 2>/dev/null || \
+    echo "Importing destination ZFS pool '$p' (ID: $target_import_id) to re-randomize GUID..." | tee --append $OCS_LOGFILE
+    if zpool import -f -N -d "$tgt_vdev_dir" "$target_import_id" "$p" 2>/dev/null || \
        zpool import -f -N -d "$tgt_vdev_dir" "$p" 2>/dev/null; then
-      local active_pool="$temp_pool_name"
-      if ! zpool list -H -o name 2>/dev/null | grep -qw "$temp_pool_name"; then
-        active_pool="$p"
-      fi
+      local active_pool="$p"
       [ -z "$pool_id" ] && pool_id="$(LC_ALL=C zpool get -H -o value guid "$active_pool" 2>/dev/null || true)"
       [ "$pool_id" = "-" ] && pool_id=""
       echo "Running zpool reguid on destination pool '$active_pool'..." | tee --append $OCS_LOGFILE
@@ -21697,14 +21692,9 @@ reguid_target_zfs_pools() {
   if [ -f "$uuid_map_file" ]; then
     echo "Updating system and bootloader configurations inside destination ZFS pool(s)..." | tee --append $OCS_LOGFILE
     for p in $pool_list; do
-      local temp_pool_name="ocs_tgt_post_${p}_$$"
       local altroot="$(mktemp -d /tmp/ocs_zfs_altroot.XXXXXX)"
-      if zpool import -f -R "$altroot" -d "$tgt_vdev_dir" "$p" "$temp_pool_name" 2>/dev/null || \
-         zpool import -f -R "$altroot" -d "$tgt_vdev_dir" "$p" 2>/dev/null; then
-        local active_pool="$temp_pool_name"
-        if ! zpool list -H -o name 2>/dev/null | grep -qw "$temp_pool_name"; then
-          active_pool="$p"
-        fi
+      if zpool import -f -R "$altroot" -d "$tgt_vdev_dir" "$p" 2>/dev/null; then
+        local active_pool="$p"
         zfs mount -a 2>/dev/null || true
         if type zfs &>/dev/null; then
           for ds in $(LC_ALL=C zfs list -H -o name -r "$active_pool" 2>/dev/null); do
