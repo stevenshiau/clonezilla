@@ -21636,16 +21636,15 @@ reguid_target_zfs_pools() {
   fi
 
   echo "Found destination ZFS pool(s) to re-randomize GUID: $pool_list" | tee --append $OCS_LOGFILE
+  local uuid_map_file="/tmp/ocs_uuid_map.txt"
+
+  # Pass 1: Re-randomize GUIDs for all destination pools and record old/new GUID mappings (decimal and hex)
   for p in $pool_list; do
     local pool_id="$(LC_ALL=C zpool import -d "$tgt_vdev_dir" 2>/dev/null | awk -v pool="$p" '$1=="pool:" && $2==pool {found=1} found && $1=="id:" {print $2; exit}')"
     local target_import_id="${pool_id:-$p}"
     local temp_pool_name="ocs_tgt_reguid_${p}_$$"
-    local altroot="$(mktemp -d /tmp/ocs_zfs_altroot.XXXXXX)"
     echo "Importing destination ZFS pool '$p' (ID: $target_import_id) into '$temp_pool_name' to re-randomize GUID..." | tee --append $OCS_LOGFILE
-    if zpool import -f -R "$altroot" -d "$tgt_vdev_dir" "$target_import_id" "$temp_pool_name" 2>/dev/null || \
-       zpool import -f -R "$altroot" -d "$tgt_vdev_dir" "$p" "$temp_pool_name" 2>/dev/null || \
-       zpool import -f -R "$altroot" -d "$tgt_vdev_dir" "$p" 2>/dev/null || \
-       zpool import -f -N -d "$tgt_vdev_dir" "$target_import_id" "$temp_pool_name" 2>/dev/null || \
+    if zpool import -f -N -d "$tgt_vdev_dir" "$target_import_id" "$temp_pool_name" 2>/dev/null || \
        zpool import -f -N -d "$tgt_vdev_dir" "$p" "$temp_pool_name" 2>/dev/null || \
        zpool import -f -N -d "$tgt_vdev_dir" "$p" 2>/dev/null; then
       local active_pool="$temp_pool_name"
@@ -21654,12 +21653,6 @@ reguid_target_zfs_pools() {
       fi
       [ -z "$pool_id" ] && pool_id="$(LC_ALL=C zpool get -H -o value guid "$active_pool" 2>/dev/null || true)"
       [ "$pool_id" = "-" ] && pool_id=""
-      zfs mount -a 2>/dev/null || true
-      if type zfs &>/dev/null; then
-        for ds in $(LC_ALL=C zfs list -H -o name -r "$active_pool" 2>/dev/null); do
-          zfs mount "$ds" 2>/dev/null || true
-        done
-      fi
       echo "Running zpool reguid on destination pool '$active_pool'..." | tee --append $OCS_LOGFILE
       zpool reguid "$active_pool" | tee --append $OCS_LOGFILE
       local new_pool_guid="$(LC_ALL=C zpool get -H -o value guid "$active_pool" 2>/dev/null || true)"
@@ -21669,7 +21662,6 @@ reguid_target_zfs_pools() {
       if [ -z "$new_pool_guid" -a "$OCS_TEST_MODE" = "yes" ]; then
         new_pool_guid="9876543210987654321"
       fi
-      local uuid_map_file="/tmp/ocs_uuid_map.txt"
       if [ -n "$pool_id" -a -n "$new_pool_guid" -a "$pool_id" != "$new_pool_guid" ]; then
         echo "$pool_id $new_pool_guid $p" >> "$uuid_map_file"
         echo "  -> ZFS pool '$p' GUID changed: $pool_id -> $new_pool_guid" | tee --append $OCS_LOGFILE
@@ -21692,29 +21684,89 @@ reguid_target_zfs_pools() {
           fi
         fi
       fi
-      if [ -d "$altroot" -a -f "$uuid_map_file" ]; then
-        while read old_u new_u mdev; do
-          [ -n "$old_u" -a -n "$new_u" -a "$old_u" != "$new_u" ] || continue
-          for cfg in $(find "$altroot" -type f \( -iname "*.cfg" -o -iname "*.conf" -o -iname "*grubenv*" \) 2>/dev/null); do
-            if grep -qi "$old_u" "$cfg" 2>/dev/null; then
-              echo "  -> Updating UUID in ZFS pool $p:$(echo "$cfg" | sed -e "s|^$altroot||")" | tee --append $OCS_LOGFILE
-              perl -pi -e "s|$old_u|$new_u|gi" "$cfg"
-            fi
-          done
-        done < "$uuid_map_file"
-        rm -f "$altroot/etc/zfs/zpool.cache" 2>/dev/null || true
-      fi
-      zfs unmount -a 2>/dev/null || true
       zpool export "$active_pool" 2>/dev/null || true
-      [ -d "$altroot" ] && rm -rf "$altroot" 2>/dev/null || true
       echo "ZFS pool '$p' on destination device(s) had its GUID successfully re-randomized." | tee --append $OCS_LOGFILE
     else
-      [ -d "$altroot" ] && rm -rf "$altroot" 2>/dev/null || true
       [ "$BOOTUP" = "color" ] && $SETCOLOR_WARNING
       echo "Failed to import destination ZFS pool '$p' from $tgt_vdev_dir to re-randomize GUID." | tee --append $OCS_LOGFILE
       [ "$BOOTUP" = "color" ] && $SETCOLOR_NORMAL
     fi
   done
+
+  # Pass 2: With all pool mappings collected in uuid_map_file, import each pool and update /etc/fstab and bootloader configs
+  if [ -f "$uuid_map_file" ]; then
+    echo "Updating system and bootloader configurations inside destination ZFS pool(s)..." | tee --append $OCS_LOGFILE
+    for p in $pool_list; do
+      local temp_pool_name="ocs_tgt_post_${p}_$$"
+      local altroot="$(mktemp -d /tmp/ocs_zfs_altroot.XXXXXX)"
+      if zpool import -f -R "$altroot" -d "$tgt_vdev_dir" "$p" "$temp_pool_name" 2>/dev/null || \
+         zpool import -f -R "$altroot" -d "$tgt_vdev_dir" "$p" 2>/dev/null; then
+        local active_pool="$temp_pool_name"
+        if ! zpool list -H -o name 2>/dev/null | grep -qw "$temp_pool_name"; then
+          active_pool="$p"
+        fi
+        zfs mount -a 2>/dev/null || true
+        if type zfs &>/dev/null; then
+          for ds in $(LC_ALL=C zfs list -H -o name -r "$active_pool" 2>/dev/null); do
+            zfs mount "$ds" 2>/dev/null || true
+          done
+        fi
+        while read old_u new_u mdev; do
+          [ -n "$old_u" -a -n "$new_u" -a "$old_u" != "$new_u" ] || continue
+          # 1. Update /etc/fstab, /etc/crypttab, /etc/default/grub, /etc/kernel/cmdline, /etc/cmdline, dracut/mdadm configs
+          for f in "$altroot/etc/fstab" "$altroot/etc/crypttab" "$altroot/etc/default/grub" \
+                   "$altroot/etc/kernel/cmdline" "$altroot/etc/kernel/cmdline.d/"*.conf "$altroot/etc/cmdline" \
+                   "$altroot/etc/mdadm.conf" "$altroot/etc/mdadm/mdadm.conf" \
+                   "$altroot/etc/cmdline.d/"*.conf \
+                   "$altroot/etc/dracut.conf.d/"*.conf; do
+            if [ -f "$f" ] && grep -qi "$old_u" "$f" 2>/dev/null; then
+              echo "  -> Updating UUID in ZFS pool $p:$(echo "$f" | sed -e "s|^$altroot||")" | tee --append $OCS_LOGFILE
+              perl -pi -e "s|$old_u|$new_u|gi" "$f"
+            fi
+          done
+          # 2. Update GRUB configs and environment files
+          for gcfg in "$altroot/boot/grub/grub.cfg" "$altroot/boot/grub2/grub.cfg" \
+                      "$altroot/grub/grub.cfg" "$altroot/grub2/grub.cfg" \
+                      "$altroot/boot/grub/grubenv" "$altroot/boot/grub2/grubenv" \
+                      "$altroot/grub/grubenv" "$altroot/grub2/grubenv" \
+                      "$altroot/boot/grub/x86_64-efi/load.cfg"; do
+            if [ -f "$gcfg" ] && grep -qi "$old_u" "$gcfg" 2>/dev/null; then
+              echo "  -> Updating UUID in ZFS pool $p:$(echo "$gcfg" | sed -e "s|^$altroot||")" | tee --append $OCS_LOGFILE
+              perl -pi -e "s|$old_u|$new_u|gi" "$gcfg"
+            fi
+          done
+          # 3. Update BLS loader entries
+          for bls in "$altroot/boot/loader/entries/"*.conf "$altroot/loader/entries/"*.conf \
+                     "$altroot/boot/loader/loader.conf" "$altroot/loader/loader.conf"; do
+            if [ -f "$bls" ] && grep -qi "$old_u" "$bls" 2>/dev/null; then
+              echo "  -> Updating UUID in ZFS pool $p:$(echo "$bls" | sed -e "s|^$altroot||")" | tee --append $OCS_LOGFILE
+              perl -pi -e "s|$old_u|$new_u|gi" "$bls"
+            fi
+          done
+          # 4. Search any other config files in boot/ and etc/
+          for bdir in "$altroot/loader" "$altroot/boot/loader" \
+                      "$altroot/grub2" "$altroot/boot/grub2" \
+                      "$altroot/grub" "$altroot/boot/grub"; do
+            if [ -d "$bdir" ]; then
+              for bfile in $(find "$bdir" -type f \( -iname "*.cfg" -o -iname "*.conf" -o -iname "*grubenv*" \) 2>/dev/null); do
+                if grep -qi "$old_u" "$bfile" 2>/dev/null; then
+                  echo "  -> Updating UUID in ZFS pool $p:$(echo "$bfile" | sed -e "s|^$altroot||")" | tee --append $OCS_LOGFILE
+                  perl -pi -e "s|$old_u|$new_u|gi" "$bfile"
+                fi
+              done
+            fi
+          done
+        done < "$uuid_map_file"
+        rm -f "$altroot/etc/zfs/zpool.cache" 2>/dev/null || true
+        rm -f "$altroot/etc/udev/rules.d/70-persistent-*.rules" 2>/dev/null || true
+        zfs unmount -a 2>/dev/null || true
+        zpool export "$active_pool" 2>/dev/null || true
+        rm -rf "$altroot"
+      else
+        rm -rf "$altroot" 2>/dev/null || true
+      fi
+    done
+  fi
   rm -rf "$tgt_vdev_dir"
 } # end of reguid_target_zfs_pools
 #

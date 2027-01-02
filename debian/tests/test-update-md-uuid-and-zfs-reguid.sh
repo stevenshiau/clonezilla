@@ -721,17 +721,23 @@ fi
 echo "PASS: EFI/debian/grub.cfg on the ESP and separate XFS /boot configs successfully updated with the new root UUID."
 
 # -------------------------------------------------------------
-# TEST 10: ZFS reguid updates EFI bootloader on ESP and boot pool grub.cfg
+# TEST 10: ZFS reguid updates /etc/fstab, bpool grub.cfg, and ESP /EFI/ubuntu/grub.cfg
 # -------------------------------------------------------------
-echo "--- Test 10: ZFS reguid updates /EFI/ubuntu/grub.cfg on ESP and bpool grub.cfg ---"
+echo "--- Test 10: ZFS reguid updates /etc/fstab in rpool, /boot/grub/grub.cfg in bpool, and /EFI/ubuntu/grub.cfg on ESP ---"
 MOCK_ZFS_ESP="$TMP_DIR/mock_zfs_esp"
 MOCK_BPOOL="$TMP_DIR/mock_bpool"
-mkdir -p "$MOCK_ZFS_ESP/EFI/ubuntu" "$MOCK_BPOOL/boot/grub"
+MOCK_RPOOL="$TMP_DIR/mock_rpool"
+mkdir -p "$MOCK_ZFS_ESP/EFI/ubuntu" "$MOCK_BPOOL/boot/grub" "$MOCK_RPOOL/etc"
+
+OLD_RPOOL_GUID="17969138287380862017"
+NEW_RPOOL_GUID="10749454800699502578"
+OLD_RPOOL_HEX="f95f34115b351441"
+NEW_RPOOL_HEX="952dbc302ccfaff2"
 
 OLD_BPOOL_GUID="11669959192160078484"
-NEW_BPOOL_GUID="15243128905678901234"
+NEW_BPOOL_GUID="16413551545083638820"
 OLD_BPOOL_HEX="a1f4060e20018a94"
-NEW_BPOOL_HEX="d38a78fa687acff2"
+NEW_BPOOL_HEX="e3c8a62ae3463424"
 
 cat << EOF > "$MOCK_ZFS_ESP/EFI/ubuntu/grub.cfg"
 search.fs_uuid $OLD_BPOOL_HEX root hd0,gpt2
@@ -743,6 +749,12 @@ cat << EOF > "$MOCK_BPOOL/boot/grub/grub.cfg"
 search --no-floppy --fs-uuid --set=root $OLD_BPOOL_HEX
 linux /BOOT/ubuntu_14697/vmlinuz root=ZFS=rpool/ROOT/ubuntu_14697 ro quiet
 initrd /BOOT/ubuntu_14697/initrd.img
+EOF
+
+cat << EOF > "$MOCK_RPOOL/etc/fstab"
+# /etc/fstab: static file system information.
+/dev/disk/by-uuid/$OLD_BPOOL_GUID /boot zfs defaults 0 0
+UUID=1234-5678 /boot/efi vfat umask=0077 0 1
 EOF
 
 rm -f "/tmp/ocs_uuid_map.txt"
@@ -763,17 +775,21 @@ case "$1" in
   import)
     if [ "$2" = "-d" ]; then
       if [ "$#" -eq 3 ]; then
+        echo "  pool: rpool"
+        echo "    id: 17969138287380862017"
         echo "  pool: bpool"
         echo "    id: 11669959192160078484"
       fi
       exit 0
-    elif [ "$2" = "-f" ]; then
-      # Simulating zpool import -f -R <altroot> -d <vdev_dir> <id> <temp_pool>
-      # Copy mock bpool files into altroot
+    elif [ "$2" = "-f" -a "$3" = "-R" ]; then
+      # Simulating zpool import -f -R <altroot> -d <vdev_dir> <p> <temp_pool>
       altroot="$4"
-      if [ -d "$altroot" ]; then
+      if [[ "$*" == *"bpool"* ]]; then
         cp -r "'"$MOCK_BPOOL"'"/* "$altroot"/ 2>/dev/null || true
-        echo "$altroot" > "'"$TMP_DIR"'/test10_altroot.path"
+        echo "bpool:$altroot" >> "'"$TMP_DIR"'/test10_altroot.map"
+      elif [[ "$*" == *"rpool"* ]]; then
+        cp -r "'"$MOCK_RPOOL"'"/* "$altroot"/ 2>/dev/null || true
+        echo "rpool:$altroot" >> "'"$TMP_DIR"'/test10_altroot.map"
       fi
       exit 0
     fi
@@ -783,22 +799,37 @@ case "$1" in
     exit 0
     ;;
   get)
-    if [ "$2" = "guid" ] || [ "$4" = "guid" ]; then
-      echo "15243128905678901234"
-      exit 0
+    if [[ "$*" == *"bpool"* ]]; then
+      echo "16413551545083638820"
+    elif [[ "$*" == *"rpool"* ]]; then
+      echo "10749454800699502578"
+    else
+      echo "1234567890123456789"
     fi
     exit 0
     ;;
   list)
-    echo "15243128905678901234"
+    if [[ "$*" == *"bpool"* ]]; then
+      echo "16413551545083638820"
+    elif [[ "$*" == *"rpool"* ]]; then
+      echo "10749454800699502578"
+    else
+      echo "1234567890123456789"
+    fi
     exit 0
     ;;
   export)
-    if [ -f "'"$TMP_DIR"'/test10_altroot.path" ]; then
-      ar="$(cat "'"$TMP_DIR"'/test10_altroot.path")"
-      if [ -d "$ar" ]; then
-        cp -r "$ar"/* "'"$MOCK_BPOOL"'"/ 2>/dev/null || true
-      fi
+    target_exp="$2"
+    if [ -f "'"$TMP_DIR"'/test10_altroot.map" ]; then
+      while IFS=: read p_name ar_dir; do
+        if [[ "$target_exp" == *"$p_name"* ]] && [ -d "$ar_dir" ]; then
+          if [ "$p_name" = "bpool" ]; then
+            cp -r "$ar_dir"/* "'"$MOCK_BPOOL"'"/ 2>/dev/null || true
+          elif [ "$p_name" = "rpool" ]; then
+            cp -r "$ar_dir"/* "'"$MOCK_RPOOL"'"/ 2>/dev/null || true
+          fi
+        fi
+      done < "'"$TMP_DIR"'/test10_altroot.map"
     fi
     exit 0
     ;;
@@ -810,6 +841,7 @@ EOF
 #!/bin/bash
 case "$1" in
   list)
+    echo "rpool/ROOT/ubuntu_14697"
     echo "bpool/BOOT/ubuntu_14697"
     exit 0
     ;;
@@ -829,6 +861,7 @@ EOF
 case "$*" in
   *nvme0n1p1*) echo "vfat" ;;
   *nvme0n1p2*) echo "zfs_member" ;;
+  *nvme0n1p4*) echo "zfs_member" ;;
   *) echo "zfs_member" ;;
 esac
 EOF
@@ -836,7 +869,7 @@ EOF
 
   get_disk_or_part_list() {
     case "$1" in
-      nvme0n1) echo "nvme0n1p1 nvme0n1p2" ;;
+      nvme0n1) echo "nvme0n1p1 nvme0n1p2 nvme0n1p4" ;;
       *) echo "$1" ;;
     esac
   }
@@ -850,8 +883,6 @@ EOF
   umount() {
     if [[ -d "$1/EFI" ]]; then
       cp -r "$1"/* "'"$MOCK_ZFS_ESP"'"/ 2>/dev/null || true
-    elif [[ -d "$1/boot" ]]; then
-      cp -r "$1"/* "'"$MOCK_BPOOL"'"/ 2>/dev/null || true
     fi
     return 0
   }
@@ -901,8 +932,18 @@ if grep -q "$OLD_BPOOL_HEX" "$MOCK_BPOOL/boot/grub/grub.cfg"; then
   cat "$MOCK_BPOOL/boot/grub/grub.cfg"
   exit 1
 fi
+if ! grep -q "/dev/disk/by-uuid/$NEW_BPOOL_GUID /boot zfs" "$MOCK_RPOOL/etc/fstab"; then
+  echo "FAIL: rpool /etc/fstab was not updated with new bpool GUID! Contents:"
+  cat "$MOCK_RPOOL/etc/fstab"
+  exit 1
+fi
+if grep -q "$OLD_BPOOL_GUID" "$MOCK_RPOOL/etc/fstab"; then
+  echo "FAIL: Old bpool GUID still present in rpool /etc/fstab!"
+  cat "$MOCK_RPOOL/etc/fstab"
+  exit 1
+fi
 
 rm -f "/tmp/ocs_uuid_map.txt"
-echo "PASS: ZFS pool GUID successfully re-randomized, recorded in mapping, and updated in /EFI/ubuntu/grub.cfg on the ESP and /boot/grub/grub.cfg on bpool."
+echo "PASS: ZFS pool GUID successfully re-randomized, recorded in mapping, and updated in rpool /etc/fstab, bpool /boot/grub/grub.cfg, and ESP /EFI/ubuntu/grub.cfg."
 
 echo "=== All MDRAID, ZFS, LVM & Filesystem UUID/GUID Update Tests Passed Successfully! ==="
