@@ -21697,10 +21697,13 @@ reguid_target_zfs_pools() {
         local active_pool="$p"
         local bootfs="$(LC_ALL=C zpool get -H -o value bootfs "$active_pool" 2>/dev/null || true)"
         if [ -z "$bootfs" -o "$bootfs" = "-" ]; then
+          bootfs="$(LC_ALL=C zfs get -H -o name,value mountpoint -r "$active_pool" 2>/dev/null | awk '$2=="/" && $1 != "'"$active_pool"'" {print $1; exit}' || true)"
+        fi
+        if [ -z "$bootfs" -o "$bootfs" = "-" ]; then
           bootfs="$(LC_ALL=C zfs list -H -o name -r "$active_pool/ROOT" 2>/dev/null | grep -v "^$active_pool/ROOT$" | head -n 1 || true)"
         fi
         if [ -n "$bootfs" -a "$bootfs" != "-" ]; then
-          zfs unmount "$active_pool" 2>/dev/null || true
+          zfs unmount -a 2>/dev/null || zfs unmount "$active_pool" 2>/dev/null || true
           zfs mount -O "$bootfs" 2>/dev/null || zfs mount "$bootfs" 2>/dev/null || true
         fi
         zfs mount -a -O 2>/dev/null || zfs mount -a 2>/dev/null || true
@@ -21765,6 +21768,7 @@ reguid_target_zfs_pools() {
         done < "$uuid_map_file"
         rm -f "$altroot/etc/zfs/zpool.cache" "$altroot"/*/etc/zfs/zpool.cache 2>/dev/null || true
         rm -f "$altroot/etc/udev/rules.d/70-persistent-*.rules" "$altroot"/*/etc/udev/rules.d/70-persistent-*.rules 2>/dev/null || true
+        zpool set cachefile=none "$active_pool" 2>/dev/null || true
         zfs unmount -a 2>/dev/null || true
         zpool export "$active_pool" 2>/dev/null || true
         rm -rf "$altroot"
